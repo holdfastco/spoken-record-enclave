@@ -1,0 +1,24 @@
+{
+  "info": "spokenrecord-enclave reply v1",
+  "clientKeyLabel": "fixtures: a Mac's key",
+  "clientPublicKey": "452BFePuSTNpftgs3f44qH0BlIlphph2kPR++wq23Uk=",
+  "plaintext": {
+    "v": 1,
+    "tracks": [
+      {
+        "source": "microphone",
+        "seconds": 600.0,
+        "segments": [
+          {
+            "start": 0.32,
+            "end": 2.88,
+            "text": "Invented words for the fixture.",
+            "rawLabel": "speaker_0"
+          }
+        ]
+      }
+    ],
+    "changed_since_loaded": []
+  },
+  "sealed": "y+RQJgZwoAS7ZfSiC88W6jbkupbzCxEruTOYM2db7zfih/CqlCwCM2/FCM36zto71bClOgg2UJXyl6cjClBiPC2wBvCgCnzm8KfWD+1/prqrWsr2JF7nbHJt0rSv5X1jtE6MAtWT2Hz92EKlb+4v+nkJX6kTF1+mJ1jjF4JMnSOj2ZcgtdeBm2JSGIz2Z0O43zT0h4MnVAullTPSRXzhF31LJ6cvG2AEuSsaNBaQPqJtC9ZmaS172Rztwd7NiMhTZD0piageoK6J/r2GRhkqfQdz0RgFO8FK9aR4pqZ0LwIg/lfLkpUiBnGsz8q0EtxCI6ho4Zwb0a28uD+h"
+}

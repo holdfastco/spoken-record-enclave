@@ -1,0 +1,42 @@
+{
+  "note": "the claims of a token as Confidential Space's launcher gives them, invented values; a Mac checks the token's signature against Google's keys first, then these",
+  "claims": {
+    "aud": "spokenrecord-enclave",
+    "iss": "https://confidentialcomputing.googleapis.com",
+    "eat_nonce": [
+      "qIGVgs7PY4WidNridQ4yH6aqCFqahA1hOjAHf4Ji9dg",
+      "nGXcwV9R6vE8Drzn8HNBJb09LGaCMajdtoHxepkeN1Q",
+      "btw5J56lKxqKMMcQzZnvEEX4xAB4tO3D3vSl4cSmsMM"
+    ],
+    "hwmodel": "GCP_INTEL_TDX",
+    "swname": "CONFIDENTIAL_SPACE",
+    "swversion": [
+      "250301"
+    ],
+    "dbgstat": "disabled-since-boot",
+    "secboot": true,
+    "submods": {
+      "container": {
+        "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "cmd_override": null,
+        "env_override": null
+      },
+      "gce": {
+        "project_id": "a-made-up-project",
+        "instance_id": "1234567890123456789",
+        "instance_name": "sr-enclave-0a1b2c3d",
+        "zone": "us-west1-a"
+      },
+      "confidential_space": {
+        "support_attributes": [
+          "STABLE"
+        ]
+      }
+    }
+  },
+  "nonceOrder": [
+    "the Mac's nonce",
+    "the base64url SHA-256 of the job's raw X25519 public key",
+    "the base64url SHA-256 of the TLS key's public point, 65 bytes uncompressed"
+  ]
+}

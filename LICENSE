@@ -1,0 +1,8 @@
+Copyright (c) 2026 Andrew Fogg. All rights reserved.
+
+You may read the source in this repository, and build it, unchanged, to compare the digest of the image it produces
+with a digest that Spoken Record publishes. No other right is granted: you may not copy, change, publish, distribute
+or use this source, or an image built from it, for any other purpose, except as the law allows without a licence.
+
+The models' weights that the build fetches are not part of this repository and are under their own licences: NVIDIA's
+Parakeet TDT 0.6B v3 under CC-BY-4.0, and NVIDIA's Nemotron 3 Diarization under OpenMDW-1.1.

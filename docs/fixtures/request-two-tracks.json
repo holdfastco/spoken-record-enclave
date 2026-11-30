@@ -1,0 +1,20 @@
+{
+  "info": "spokenrecord-enclave request v1",
+  "jobKeyLabel": "fixtures: a job's key",
+  "jobPublicKey": "BZmrb7VU803uGRvw9SqlKU8qRZ0Asgbc1lqM9tCaDz4=",
+  "clientKeyLabel": "fixtures: a Mac's key",
+  "clientPublicKey": "452BFePuSTNpftgs3f44qH0BlIlphph2kPR++wq23Uk=",
+  "language": "en",
+  "tracks": [
+    {
+      "source": "microphone",
+      "bytes": "aW52ZW50ZWQgYnl0ZXMgc3RhbmRpbmcgZm9yIHRoZSBtaWNyb3Bob25lJ3MgdHJhY2s="
+    },
+    {
+      "source": "system",
+      "bytes": "aW52ZW50ZWQgYnl0ZXMgc3RhbmRpbmcgZm9yIHRoZSBzeXN0ZW0gYXVkaW8ncyB0cmFjaw=="
+    }
+  ],
+  "plaintext": "AeOdgRXj7kkzaX7YLN3+OKh9AZSJaYaYdpD0fvsKtt1JZW4CAAAAADJpbnZlbnRlZCBieXRlcyBzdGFuZGluZyBmb3IgdGhlIG1pY3JvcGhvbmUncyB0cmFjawEAAAA0aW52ZW50ZWQgYnl0ZXMgc3RhbmRpbmcgZm9yIHRoZSBzeXN0ZW0gYXVkaW8ncyB0cmFjaw==",
+  "sealed": "IALxlXGAyueK1I85vZLOebzUsZtG5dfsdPUPfSEnXGqRcCxDfcOYrVU2GXdey5mJ2u83uZ8DboOZM4S+herbCDRViA4qfEV1Dh3D7qckJo4l95fk9izxZ+4mfhvoIMoQDj2YUCwv1IRpfOj0mr5xJDnmk82/37uSKYGPln/7aa/tgM2xKZ0Vrz3rh1KlhariQMeIYC/tMm4xBOwl8lw5+107JdRSQVWNBPxUGeumSR+GbJSW2qpCQrOUaPJXZC6q3GPMnA=="
+}

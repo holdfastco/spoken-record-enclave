@@ -1,0 +1,30 @@
+# The weights the image carries, each file's SHA-256 as sha256sum prints it, of the two models' repositories on Hugging
+# Face at the commits build.env pins. Comments are files of the same repositories the image does not carry.
+0fc9e33d2bef30eef17538cc5c5c3192bd65ff19207b82b1e21c6af893471bd9  nvidia--parakeet-tdt-0.6b-v3/.eval_results/open_asr_leaderboard.yaml
+a09613f18bdf229a26826f2d023431c0dd86f954531cb156ceeed1e2d18ca504  nvidia--parakeet-tdt-0.6b-v3/.gitattributes
+7a4306a43f395e3a716e77f1d81c03db18a0a355d7b566bb1d6307213ba0302b  nvidia--parakeet-tdt-0.6b-v3/README.md
+e747b85e1bdfd300c8b8ac63bac8dd5221f8fe9bc275b48d06c735fcd6971b6e  nvidia--parakeet-tdt-0.6b-v3/config.json
+b141de6ec6d7f982ece13f98f604e3fe1807ea9c0e839185d0ab7064604209d0  nvidia--parakeet-tdt-0.6b-v3/generation_config.json
+# not in the image: 3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11  nvidia--parakeet-tdt-0.6b-v3/model.safetensors  2508311120
+3cbdc85877e668ca7b82d0d56770eb1fac76691f55d6b97545e8d61ca588d10d  nvidia--parakeet-tdt-0.6b-v3/parakeet-tdt-0.6b-v3.nemo
+# not in the image: e3880d0aaaaf2c308ea2c35016b2b895c423eb3fda924c1b463d1c19b7f4d32e  nvidia--parakeet-tdt-0.6b-v3/parakeet-tdt-0.6b-v3.q8_0.gguf  713975456
+# not in the image: 43df117825ce8148acce53c1c35cb54e9ecd111b835b171ff903b380429ee105  nvidia--parakeet-tdt-0.6b-v3/plots/asr.png  114075
+8346a93a3b987fa1dec57a78f045cd0817d21786589a5a096b41a57a446fd1d7  nvidia--parakeet-tdt-0.6b-v3/processor_config.json
+bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91  nvidia--parakeet-tdt-0.6b-v3/tokenizer.json
+0b2fe0037599ee335f0b972fa682bf0ece74e4ccfec755cb7daa3405d3d3e874  nvidia--parakeet-tdt-0.6b-v3/tokenizer_config.json
+070ab8f15b0804f8d8e699bf4f95f7191a30ac9f039115fc0dc42a6496e5211d  nvidia--Nemotron-3-Diarization/.gitattributes
+6eb2213b72aac92f9fdecf7481a4ac2d9f5fa4926841248a0f4db79be380f70e  nvidia--Nemotron-3-Diarization/ASR_INTEGRATION_GUIDE.md
+867c53f552998f772e5b5e5c082962ae85ee7ca5669c2bc17d7f615133d4e96d  nvidia--Nemotron-3-Diarization/Nemotron-3-Diarization.nemo
+# not in the image: 08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1  nvidia--Nemotron-3-Diarization/Nemotron-3-Diarization.q8_0.gguf  107012128
+111370508eeeb0f397b13cef6c0d5c6cfa55a0f7089c8df7dd54dd2e8e597e86  nvidia--Nemotron-3-Diarization/README.md
+94a85f2260ab9d825b11ff28c3686af668bfe44f6b3d0e4525f5c0de9d968a17  nvidia--Nemotron-3-Diarization/bias.md
+dd795ec07ffa09acf18d231aa3fa8642aa5c521760953754e02559a7413b6873  nvidia--Nemotron-3-Diarization/config.json
+7bfbb965f50360f2fb261a81388448e0d2572aa4f77f1ec04995fed82ee68b71  nvidia--Nemotron-3-Diarization/diarization_evaluation.md
+e3a4c7664d0c71cebcbff90ba1776316b37c6e445c20307bd5b8a1a622899d47  nvidia--Nemotron-3-Diarization/explainability.md
+# not in the image: c074d86335b3b794f8fa5edc25594558f128bdb3914d27806a3a5a2e44963cb6  nvidia--Nemotron-3-Diarization/model.safetensors  396954592
+# not in the image: 292668a8679eb27f039f7afb0ed938165b399762d2cd3ecef017b600e82457e7  nvidia--Nemotron-3-Diarization/nemotron3_tts_8_open_voices.mp4  2453587
+ce9c4820379a1a1a077c26ea8ae5b380cf1a2c200b121f9c6fc1fd552f49a109  nvidia--Nemotron-3-Diarization/privacy.md
+91726746788a024a2f0f2f699a6c3667f0d74e6a0e9288fc44fe3018e23af68e  nvidia--Nemotron-3-Diarization/processor_config.json
+c178dc56b306f33e7981267a8a73ad11dd0ded16336f62e8eb1452398af45cbf  nvidia--Nemotron-3-Diarization/safety.md
+# not in the image: 30eda66150b34e0140a9b92a761362450f8518b575c056211df6208362e2194b  nvidia--Nemotron-3-Diarization/streaming_diarization_demo.gif  4604955
+# not in the image: 05dd18ddd1068dbfff5195f3a9bd8d8acb2c3002498fe35a9ebad96a45afbe8f  nvidia--Nemotron-3-Diarization/streaming_diarization_demo.png  78317

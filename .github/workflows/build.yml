@@ -1,0 +1,111 @@
+# The image, built on three of GitHub's hosted machines and compared: a last job fails unless the three digests are
+# one, and writes every row, each with its machine's name and the layers' digests, to the run's summary and to the
+# artifact build-digests.csv. On a push to main, and only there, the first two builds push to staging's registry, acting
+# as the account enclave-pusher through Workload Identity Federation with no key: Google admits a token of this
+# repository's main branch and of nothing else, and that account may write to the registry and do nothing else. The
+# third build never pushes: it writes the archive a reader's ./build.sh writes, so that each pushed digest is shown to
+# be the one a reader's build gives. A run for any other branch, or for a pull request, builds all three as archives,
+# compares, and pushes nothing. The unit tests run first, on Linux, with the encryption library at the image's own
+# version.
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The encryption library at the image's own version, by its hashes in the lock
+        run: |
+          set -euo pipefail
+          awk '/^(cryptography|cffi|pycparser)==/ {p = 1; print; next} p && /^ +--hash/ {print; next} {p = 0}' requirements.lock > test.lock
+          python -m pip install --no-deps --require-hashes -r test.lock
+      - name: The unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+
+  build:
+    needs: tests
+    strategy:
+      matrix:
+        machine: [first, second, archive]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.machine != 'archive' }}
+    steps:
+      - name: The machine's disk freed of the tools the build does not use
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune --all --force > /dev/null
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Google's token for staging's registry, on main alone
+        id: auth
+        if: env.PUSH == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/368765606577/locations/global/workloadIdentityPools/github/providers/spoken-record-enclave
+          service_account: enclave-pusher@spokenrecord-staging.iam.gserviceaccount.com
+          token_format: access_token
+      - name: The build
+        env:
+          REGISTRY_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          if [ "$PUSH" = true ]; then ./build.sh --push; else ./build.sh; fi
+          mv build/build-digest.csv "build/build-digest-${{ matrix.machine }}.csv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-digest-${{ matrix.machine }}
+          path: build/build-digest-${{ matrix.machine }}.csv
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-digest-*
+          merge-multiple: true
+      - name: The two digests are one
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv, glob, sys
+          rows = [next(csv.DictReader(open(p))) for p in sorted(glob.glob("build-digest-*.csv"))]
+          with open("build-digests.csv", "w", newline="") as f:
+              w = csv.DictWriter(f, fieldnames=list(rows[0]))
+              w.writeheader()
+              w.writerows(rows)
+          print("### The three builds")
+          for r in rows:
+              print(f"- `{r['digest']}` from {r['commit']} on {r['runner']}, {r['layers']} layers, pushed: {r['pushed']}")
+          if len(rows) != 3:
+              sys.exit(f"{len(rows)} builds, not three")
+          if len({r["runner"] for r in rows}) != 3:
+              sys.exit("two builds name one machine")
+          if len({r["commit"] for r in rows}) != 1:
+              sys.exit("the builds are of more than one commit")
+          if len({r["digest"] for r in rows}) != 1:
+              sys.exit("the digests differ; the layers' digests above show which layer")
+          print(f"**One digest from three machines, pushed or written as a reader's build writes it: `{rows[0]['digest']}`**")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-digests
+          path: build-digests.csv

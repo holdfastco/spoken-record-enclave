@@ -1,0 +1,15 @@
+{
+  "keyLabel": "fixtures: the queue's ticket key",
+  "publicKey": "+ScBtEbLNwgfzCRspBn74C5JZTNbqxAc5fdTPYj+fsc=",
+  "keyId": "266e3638b8c5ddc5",
+  "payload": {
+    "v": 1,
+    "kid": "266e3638b8c5ddc5",
+    "tid": "6f1c2a3e-8b4d-4e5f-9a6b-7c8d9e0f1a2b",
+    "machine": "1234567890123456789",
+    "rec": "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9",
+    "part": 3,
+    "exp": 1796000000
+  },
+  "ticket": "eyJ2IjoxLCJraWQiOiIyNjZlMzYzOGI4YzVkZGM1IiwidGlkIjoiNmYxYzJhM2UtOGI0ZC00ZTVmLTlhNmItN2M4ZDllMGYxYTJiIiwibWFjaGluZSI6IjEyMzQ1Njc4OTAxMjM0NTY3ODkiLCJyZWMiOiIwYjFjMmQzZS00ZjUwLTQ2MTctODI5My1hNGI1YzZkN2U4ZjkiLCJwYXJ0IjozLCJleHAiOjE3OTYwMDAwMDB9.c-j4jV3hWIHoygbqIa3OEHG6oUcNcWoh_NlMwFF7PigloGf0_w8Wo3crjS3Esjnyd0RVDpdNneHWREIYX0HiAA"
+}

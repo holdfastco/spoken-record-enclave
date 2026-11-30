@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Spoken Record's transcription server, the one program of the enclave's image, run by Google's Confidential Space
+launcher on a confidential machine. It transcribes one part of a recording at a time, each sealed by a Mac to a key
+made for that one part, and keeps nothing.
+
+Two ports, each served by its own threads, so that /ready answers while a part is in hand:
+
+  8443  TLS 1.3, open to the internet, for the Macs: POST /attest and POST /transcribe, and nothing else; any other
+        request is 404. Every request carries the queue's ticket (tickets.py), checked before anything is made or read.
+        At most 16 connections at once, each given 30 seconds for its handshake and headers together, however slowly
+        they come, and 120 seconds for its body.
+  8081  plain HTTP, which Google's firewall opens to the queue's subnet alone: GET /ready and nothing else.
+
+At start the server asks its launcher for a token, the one thing it ever asks of its machine, and reads from it its
+Google project and its instance id; it accepts tickets signed by the keys filed under that project alone, and naming
+that instance alone. With no token it never loads, answers every request on 8443 503 server.no_identity, and is
+deleted by the queue at its start deadline. It makes its TLS key and a self-signed certificate in memory; the key is
+loaded from an anonymous file in memory that has no name in any folder, closed before the server listens, and lives
+in the process alone. The base64url SHA-256 of that key's public point, 65 bytes uncompressed, is the third nonce of
+every token the server answers with, so that a Mac that checks the token knows the connection is the enclave's.
+
+  POST /attest      the ticket; body {"nonce": 43 characters of base64url}. Makes an X25519 pair for this ticket's
+                    job and answers {"token", "public_key"}: the launcher's token of type OIDC, audience
+                    spokenrecord-enclave, with three nonces in this order: the caller's, the base64url SHA-256 of the
+                    job's public key, and the TLS key's. A job's key whose ticket expires unused is destroyed.
+  POST /transcribe  the same ticket, and X-Job, the base64url SHA-256 of the job's public key; the body, at most 8 MiB
+                    with its Content-Length given, is enc || ciphertext (parts.py), opened with the job's key, which is
+                    then destroyed. The part's one or two tracks are transcribed one after another and answered sealed
+                    to the Mac's key, with, in the clear, X-Track-Seconds, X-Server-Seconds and X-Server-Parts. From the
+                    moment its checks pass, before a byte of its body is read, the part is in hand: /ready says busy,
+                    and a second part is refused 503 transcribe.busy and the first goes on untouched.
+  GET  /ready       on 8081: {"loaded", "busy", "finished": [{"ticket", "seconds"}]}, each ticket finished in the last
+                    15 minutes with the seconds of its tracks as transcribed, and nothing else.
+
+Every refusal answers {"code": "<its code>"} and nothing else; docs/codes.md lists every code and every log line.
+Nothing is kept: the audio and the words are held in memory alone; a log line is a code with times and counts, and an
+exception is logged by its class and never its text; core files are turned off at start. The server opens no
+connection but the launcher's socket. The image's own launch policy, in its labels, lets nothing set its command, its
+arguments or its environment from outside, and sends its log out only on the debug image.
+"""
+
+import base64
+import hashlib
+import http.client
+import io
+import json
+import os
+import re
+import resource
+import socket
+import ssl
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.hpke import AEAD, KDF, KEM, Suite
+from cryptography.x509.oid import NameOID
+
+import changes
+import memory
+import parts
+import tickets as T
+
+# The server's version, logged at start; a release that changes nothing else changes this line, so that two releases
+# have two digests.
+VERSION = 1
+AUDIENCE = "spokenrecord-enclave"
+TEE_SOCKET = "/run/container_launcher/teeserver.sock"
+OPEN_PORT = 8443
+READY_PORT = 8081
+MAX_BODY = 8 * 2**20                 # a part's two tracks of 600 seconds at 32 kbit/s, 4.8 MB, with room
+MAX_TRACK_SECONDS = 720
+MAX_CONNECTIONS = 16
+HEADER_SECONDS = 30
+BODY_SECONDS = 120
+FINISHED_KEPT_SECONDS = 15 * 60
+CHANGED_LISTED = 50
+ATTEST_BODY_LIMIT = 1024
+SUITE = Suite(KEM.X25519, KDF.HKDF_SHA256, AEAD.CHACHA20_POLY1305)
+NONCE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+HERE = os.path.dirname(os.path.abspath(__file__))
+TICKET_KEYS = os.path.join(HERE, "ticket-keys.json")
+START = time.monotonic()
+
+
+def utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def log(event, **numbers):
+    """A code with times and counts: never a word, a name, an address or a byte of audio."""
+    print(json.dumps({"at": utc(), "event": event, **numbers}), flush=True)
+
+
+# ---- the launcher ------------------------------------------------------------------------------------------------
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class Launcher:
+    """Confidential Space's launcher, on its local socket: the one thing the server asks of its machine."""
+
+    def token(self, nonces):
+        """The launcher's token, or None if it gives none."""
+        if not os.path.exists(TEE_SOCKET):
+            log("launcher_token_failed", status=0)
+            return None
+        conn = UnixHTTPConnection(TEE_SOCKET)
+        try:
+            body = {"audience": AUDIENCE, "token_type": "OIDC"}
+            if nonces:
+                body["nonces"] = nonces
+            conn.request("POST", "/v1/token", body=json.dumps(body), headers={"Content-Type": "application/json"})
+            reply = conn.getresponse()
+            data = reply.read().decode()
+        except OSError as e:
+            log("launcher_token_failed", status=0, error=type(e).__name__)
+            return None
+        finally:
+            conn.close()
+        if reply.status != 200:
+            log("launcher_token_failed", status=reply.status)
+            return None
+        return data.strip()
+
+
+def claims(token):
+    """A token's claims, unverified: it is the launcher's own answer on the machine's local socket."""
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def identity(launcher):
+    """(project, instance id) from the launcher's token at start, or None."""
+    token = launcher.token([])
+    if not token:
+        return None
+    try:
+        gce = claims(token)["submods"]["gce"]
+        project, instance = str(gce["project_id"]), str(gce["instance_id"])
+    except (KeyError, ValueError, IndexError, TypeError):
+        return None
+    return (project, instance) if project and instance else None
+
+
+# ---- TLS ---------------------------------------------------------------------------------------------------------
+
+def make_tls_pair():
+    """A new ECDSA P-256 key and a self-signed certificate for it, as PEM, and the key's third nonce."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "spokenrecord-enclave")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=2))
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return pem, tls_nonce(key.public_key())
+
+
+def tls_nonce(public_key):
+    """The base64url SHA-256 of an EC public key's point, 65 bytes uncompressed, as a Mac reads it from the connection."""
+    point = public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return T.b64url(hashlib.sha256(point).digest())
+
+
+def tls_context(pem):
+    """A TLS 1.3 context whose key was loaded from an anonymous file in memory, closed once loaded: Python's ssl loads
+    a certificate only from a path, and this one has no name in any folder."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    fd = os.memfd_create("tls", os.MFD_CLOEXEC)
+    try:
+        os.write(fd, pem)
+        context.load_cert_chain(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+    return context
+
+
+# ---- the pipeline ------------------------------------------------------------------------------------------------
+
+class Pipeline:
+    """The image's pipeline, its models loaded once: Parakeet's words with times, Nemotron's turns, and the join."""
+
+    def __init__(self, name, weights, device):
+        sys.path.insert(0, os.path.join(HERE, "pipelines"))
+        import importlib
+        import join as J
+        self.join = J
+        self.words_model, self.diariser = J.PIPELINES[name]
+        self.modules, self.handles = {}, {}
+        for m in (self.words_model, self.diariser):
+            self.modules[m] = importlib.import_module(m)
+            self.handles[m] = self.modules[m].load(weights, device)
+            log("model_loaded", seconds_since_start=round(time.monotonic() - START, 3))
+
+    def transcribe(self, audio, language, times):
+        """One track's segments; each model's seconds and the join's go into times, by name."""
+        t = time.monotonic()
+        primary = self.modules[self.words_model].run(self.handles[self.words_model], audio, language)
+        times[self.words_model] = times.get(self.words_model, 0.0) + time.monotonic() - t
+        t = time.monotonic()
+        turns = self.modules[self.diariser].run(self.handles[self.diariser], audio, language)["turns"]
+        times[self.diariser] = times.get(self.diariser, 0.0) + time.monotonic() - t
+        t = time.monotonic()
+        words = [w for w in primary["words"] if w["word"].strip()]
+        segments = self.join.group(self.join.assign(words, turns))
+        times["join"] = times.get("join", 0.0) + time.monotonic() - t
+        return segments
+
+
+def decode_m4a(data):
+    """A track's audio as 16 kHz mono floats, in memory."""
+    import av
+    import numpy as np
+    container = av.open(io.BytesIO(data))
+    try:
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        chunks = []
+        for frame in container.decode(container.streams.audio[0]):
+            chunks += [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]
+        chunks += [o.to_ndarray().reshape(-1) for o in resampler.resample(None)]
+    finally:
+        container.close()
+    return np.concatenate(chunks).astype(np.float32)
+
+
+# ---- the machine's state -----------------------------------------------------------------------------------------
+
+class Machine:
+    """One machine: its tickets, its jobs' keys, the part in hand and the parts finished."""
+
+    def __init__(self, tickets, launcher, third_nonce, pipeline=None, decode=decode_m4a, clock=time.time,
+                 changed=None):
+        self.tickets = tickets            # None when the machine has no identity
+        self.launcher = launcher
+        self.third_nonce = third_nonce
+        self.pipeline = pipeline
+        self.decode = decode
+        self.clock = clock
+        self.changed = changed or (lambda: [])
+        self.loaded = False
+        self.in_hand = False
+        self.pending = {}                 # tid -> (job id, the job's private key, the ticket's exp)
+        self.finished = []                # (tid, seconds, when)
+        self.attests = 0
+        self.lock = threading.Lock()
+
+    # The keys of jobs whose ticket expired unused are destroyed.
+    def sweep(self):
+        now = self.clock()
+        with self.lock:
+            for tid in [t for t, (_, _, exp) in self.pending.items() if exp + T.GRACE_SECONDS < now]:
+                del self.pending[tid]
+            self.finished = [f for f in self.finished if f[2] + FINISHED_KEPT_SECONDS >= now]
+
+    def ready(self):
+        self.sweep()
+        with self.lock:
+            return {"loaded": self.loaded, "busy": self.in_hand,
+                    "finished": [{"ticket": tid, "seconds": seconds} for tid, seconds, _ in self.finished]}
+
+    def keys_waiting(self):
+        with self.lock:
+            return len(self.pending)
+
+
+class Refusal(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+# ---- the ports ---------------------------------------------------------------------------------------------------
+
+class CappedServer(ThreadingHTTPServer):
+    """A threaded server that takes at most `cap` connections at once and closes any beyond it at once; with a TLS
+    context, each connection's handshake is made in its own thread, under the header's time limit."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, handler, machine, cap=None, context=None):
+        self.machine = machine
+        self.context = context
+        self.slots = threading.BoundedSemaphore(cap) if cap else None
+        super().__init__(address, handler)
+
+    def get_request(self):
+        sock, address = self.socket.accept()
+        if self.context is not None:
+            sock = self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, address
+
+    def process_request(self, request, client_address):
+        if self.slots is not None and not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            # A thread that could not be started gives its slot back, or the cap would close the port for good.
+            if self.slots is not None:
+                self.slots.release()
+            self.shutdown_request(request)
+            log("request_failed", error=sys.exc_info()[0].__name__)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if self.slots is not None:
+                self.slots.release()
+
+    def handle_error(self, request, client_address):
+        # A connection that failed, a handshake or a time limit: its class alone, never its text or the address.
+        log("request_failed", error=sys.exc_info()[0].__name__ if sys.exc_info()[0] else "unknown")
+
+
+class Quiet(BaseHTTPRequestHandler):
+    """What both ports share: one deadline for a connection's handshake, request line and headers together, which a
+    timer keeps however slowly they are sent, and every answer, an error of HTTP's own included, as {"code"}."""
+
+    server_version = "sr-enclave"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = HEADER_SECONDS          # each read's limit, under the deadline below
+    header_seconds = HEADER_SECONDS   # the deadline for the handshake and the headers together
+
+    def log_message(self, *args):  # the standard log names the client's address; nothing is logged here
+        pass
+
+    def setup(self):
+        self.headers_in = threading.Event()
+        self.deadline = threading.Timer(self.header_seconds, self.too_slow)
+        self.deadline.daemon = True
+        self.deadline.start()
+        # Python calls finish only once setup has finished: a handshake that fails, or anything else here, cancels the
+        # timer itself, so that a timer lives only with a connection that holds a slot.
+        try:
+            super().setup()
+            if isinstance(self.connection, ssl.SSLSocket):
+                self.connection.do_handshake()
+        except BaseException:
+            self.deadline.cancel()
+            raise
+
+    def too_slow(self):
+        """At the deadline, a connection whose headers are not all in is closed."""
+        if not self.headers_in.is_set():
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def parse_request(self):
+        read = super().parse_request()
+        self.headers_in.set()
+        self.deadline.cancel()
+        return read
+
+    def finish(self):
+        self.deadline.cancel()
+        super().finish()
+
+    def send_error(self, code, message=None, explain=None):
+        """HTTP's own errors, a method not served, a request line or a header that cannot be read, are answered as any
+        request not served is: 404 {"code": "request.not_found"}."""
+        self.refuse(404, "request.not_found")
+
+    def send(self, status, body=b"", content_type="application/json", headers=None):
+        self.close_connection = True
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def refuse(self, status, code):
+        self.send(status, json.dumps({"code": code}).encode())
+
+
+class OpenHandler(Quiet):
+    """Port 8443, the Macs'."""
+
+    def route(self):
+        machine = self.server.machine
+        if machine.tickets is None:
+            return self.refuse(503, "server.no_identity")
+        if self.command == "POST" and self.path == "/attest":
+            return self.attest()
+        if self.command == "POST" and self.path == "/transcribe":
+            return self.transcribe()
+        return self.refuse(404, "request.not_found")
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = route
+
+    def read_body(self, length):
+        """The body, read within BODY_SECONDS of its first byte being asked for, whatever pace it is sent at."""
+        deadline = time.monotonic() + BODY_SECONDS
+        chunks, left = [], length
+        while left:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("the body took too long")
+            self.connection.settimeout(remaining)
+            chunk = self.rfile.read1(min(left, 1 << 16))
+            if not chunk:
+                raise ConnectionError("the body ended early")
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+
+    def attest(self):
+        machine = self.server.machine
+        try:
+            payload = machine.tickets.check(self.headers.get(T.HEADER), "attest", mark=False)
+        except T.Refused as r:
+            log("attest_refused", code=r.code)
+            return self.refuse(r.status, r.code)
+        if not machine.loaded:
+            log("attest_refused", code="server.not_loaded")
+            return self.refuse(503, "server.not_loaded")
+        length = self.headers.get("Content-Length", "")
+        try:
+            if not length.isdigit() or int(length) > ATTEST_BODY_LIMIT:
+                raise ValueError("no body of a nonce's size")
+            nonce = json.loads(self.read_body(int(length)) or b"{}").get("nonce", "")
+            if not isinstance(nonce, str) or not NONCE.match(nonce):
+                raise ValueError("not 43 characters of base64url")
+        except (ValueError, AttributeError, UnicodeDecodeError):
+            log("attest_refused", code="attest.bad_nonce")
+            return self.refuse(400, "attest.bad_nonce")
+        private = X25519PrivateKey.generate()
+        public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        job = T.b64url(hashlib.sha256(public).digest())
+        token = machine.launcher.token([nonce, job, machine.third_nonce])
+        if not token:
+            del private
+            log("attest_refused", code="attest.no_token")
+            return self.refuse(503, "attest.no_token")
+        # The ticket is marked as having attested once the token is had and the job's key is kept, under the lock, so
+        # that of two requests with one ticket at once only one keeps a key, and no refusal leaves the ticket used.
+        with machine.lock:
+            if not machine.tickets.mark(payload, "attest"):
+                del private
+                used = True
+            else:
+                used = False
+                machine.pending[payload["tid"]] = (job, private, payload["exp"])
+                machine.attests += 1
+                attests = machine.attests
+        if used:
+            log("attest_refused", code="ticket.used")
+            return self.refuse(409, "ticket.used")
+        log("attested", attests=attests)
+        return self.send(200, json.dumps({"token": token, "public_key": T.b64url(public)}).encode())
+
+    def transcribe(self):
+        machine = self.server.machine
+        try:
+            payload = machine.tickets.check(self.headers.get(T.HEADER), "transcribe", mark=False)
+        except T.Refused as r:
+            log("transcribe_refused", code=r.code)
+            return self.refuse(r.status, r.code)
+        tid = payload["tid"]
+        private = None
+        try:
+            with machine.lock:
+                job = machine.pending.pop(tid, None)
+                if job is None:
+                    raise Refusal(403, "transcribe.no_job")
+                job_id, private, _ = job
+                if self.headers.get("X-Job", "") != job_id:
+                    raise Refusal(403, "transcribe.no_job")
+                if machine.in_hand:
+                    raise Refusal(503, "transcribe.busy")
+                length = self.headers.get("Content-Length")
+                if length is None or not length.isdigit():
+                    raise Refusal(411, "transcribe.no_length")
+                if int(length) > MAX_BODY:
+                    raise Refusal(413, "transcribe.too_large")
+                if not machine.tickets.mark(payload, "transcribe"):
+                    raise Refusal(409, "ticket.used")
+                machine.in_hand = True
+        except Refusal as r:
+            del private   # a refusal after the job is found destroys the job's key
+            log("transcribe_refused", code=r.code)
+            return self.refuse(r.status, r.code)
+        try:
+            return self.transcribe_in_hand(machine, tid, private, int(length))
+        finally:
+            with machine.lock:
+                machine.in_hand = False
+
+    def transcribe_in_hand(self, machine, tid, private, length):
+        times = {}
+        try:
+            sealed = self.read_body(length)
+        except (OSError, TimeoutError) as e:
+            del private
+            log("request_failed", error=type(e).__name__)
+            return None
+        body_read = time.monotonic()
+        try:
+            t = time.monotonic()
+            try:
+                plain = SUITE.decrypt(sealed, private, info=parts.REQUEST_INFO)
+            except Exception:  # noqa: BLE001 - any failure to open is the one refusal
+                raise Refusal(400, "transcribe.not_opened") from None
+            finally:
+                del private, sealed   # the job's key opens one request and no second
+            try:
+                client_raw, language, tracks = parts.parse(plain)
+            except parts.BadPart:
+                raise Refusal(400, "transcribe.bad_part") from None
+            del plain
+            times["open"] = time.monotonic() - t
+            t = time.monotonic()
+            decoded = []
+            for source, data in tracks:
+                try:
+                    audio = machine.decode(data)
+                except Exception:  # noqa: BLE001 - a track that does not decode, whatever the decoder raised
+                    raise Refusal(400, "transcribe.not_audio") from None
+                seconds = len(audio) / 16000
+                if seconds > MAX_TRACK_SECONDS:
+                    raise Refusal(400, "transcribe.too_long")
+                decoded.append((source, audio, seconds))
+            del tracks
+            times["decode"] = time.monotonic() - t
+            out_tracks = []
+            for source, audio, seconds in decoded:
+                segments = machine.pipeline.transcribe(audio, language, times)
+                out_tracks.append({"source": source, "seconds": round(seconds, 3), "segments": segments})
+            del decoded
+            t = time.monotonic()
+            changed = machine.changed()[:CHANGED_LISTED]
+            times["walk"] = time.monotonic() - t
+            t = time.monotonic()
+            client = X25519PublicKey.from_public_bytes(client_raw)
+            reply = SUITE.encrypt(json.dumps({"v": 1, "tracks": out_tracks, "changed_since_loaded": changed},
+                                             ensure_ascii=False).encode(), client, info=parts.REPLY_INFO)
+            times["seal"] = time.monotonic() - t
+        except Refusal as r:
+            log("transcribe_refused", code=r.code)
+            return self.refuse(r.status, r.code)
+        except Exception as e:  # noqa: BLE001 - its class, never its text, which could hold content
+            log("request_failed", error=type(e).__name__)
+            return self.refuse(500, "transcribe.failed")
+        ready = time.monotonic()
+        total = sum(t["seconds"] for t in out_tracks)
+        with machine.lock:
+            machine.finished.append((tid, round(total, 3), machine.clock()))
+        log("transcribed", tracks=len(out_tracks), track_seconds=[t["seconds"] for t in out_tracks],
+            seconds=round(ready - body_read, 3), changed_since_loaded=len(changed))
+        headers = {"X-Track-Seconds": parts.track_seconds_header(out_tracks),
+                   "X-Server-Seconds": f"{ready - body_read:.3f}",
+                   "X-Server-Parts": ";".join(f"{k}={v:.3f}" for k, v in times.items())}
+        del out_tracks
+        return self.send(200, reply, "application/octet-stream", headers)
+
+
+class ReadyHandler(Quiet):
+    """Port 8081, the queue's."""
+
+    def route(self):
+        if self.command == "GET" and self.path == "/ready":
+            return self.send(200, json.dumps(self.server.machine.ready()).encode())
+        return self.refuse(404, "request.not_found")
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = route
+
+
+# ---- the program -------------------------------------------------------------------------------------------------
+
+PEAKS = memory.Peaks()
+
+
+def watch(machine):
+    """Each second, the memory figures and the sweep of expired jobs' keys; each minute, a line of the figures."""
+    while True:
+        PEAKS.sample()
+        machine.sweep()
+        if PEAKS.samples % 60 == 1:
+            r = PEAKS.report()
+            log("memory", **{f"peak_{k}": v for k, v in r["peak"].items()},
+                **{f"now_{k}": v for k, v in r["last"].items()}, folder_size_mib=r["folder_size_mib"])
+        time.sleep(1)
+
+
+def serve(server):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    log("process_started", version=VERSION)
+    launcher = Launcher()
+    ident = identity(launcher)
+    tickets = None
+    if ident is None:
+        log("no_identity")
+    else:
+        project, instance = ident
+        with open(TICKET_KEYS, encoding="utf-8") as f:
+            tickets = T.Tickets(T.load_keys(f.read(), project), instance)
+        log("identity_read")
+    pem, third = make_tls_pair()
+    context = tls_context(pem)
+    del pem
+    log("tls_ready")
+    started_wall = time.time()
+    machine = Machine(tickets, launcher, third)
+    threading.Thread(target=watch, args=(machine,), daemon=True).start()
+    serve(CappedServer(("0.0.0.0", OPEN_PORT), OpenHandler, machine, cap=MAX_CONNECTIONS, context=context))
+    serve(CappedServer(("0.0.0.0", READY_PORT), ReadyHandler, machine))
+    if tickets is not None:
+        machine.pipeline = Pipeline(os.environ["SR_PIPELINE"], os.environ.get("SR_WEIGHTS", "/weights"),
+                                    os.environ.get("SR_DEVICE", "cpu"))
+        loaded_wall = time.time()
+        machine.changed = lambda: changes.changed(loaded_wall)
+        machine.loaded = True
+        log("ready", seconds_since_start=round(time.monotonic() - START, 3),
+            changed_while_loading=len(changes.changed(started_wall)))
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()
