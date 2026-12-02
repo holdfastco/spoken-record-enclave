@@ -114,7 +114,19 @@ class TheKeyInMemory(unittest.TestCase):
         context = S.tls_context(pem)
         self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_3)
         self.assertEqual(set(os.listdir(tempfile.gettempdir())), before)
-        self.assertEqual([f for f in os.listdir("/proc/self/fd") if os.readlink(f"/proc/self/fd/{f}").startswith("/memfd:tls")], [])
+        self.assertEqual([target for target in open_files() if target.startswith("/memfd:tls")], [])
+
+
+def open_files():
+    """What each of this process's open descriptors names. The listing of /proc/self/fd holds the listing's own
+    descriptor, closed once it is read, so a descriptor gone before it is read is passed over."""
+    targets = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            targets.append(os.readlink(f"/proc/self/fd/{fd}"))
+        except FileNotFoundError:
+            continue
+    return targets
 
 
 class TheTimeLimits(unittest.TestCase):
