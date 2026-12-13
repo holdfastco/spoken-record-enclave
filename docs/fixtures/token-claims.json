@@ -5,7 +5,7 @@
     "iss": "https://confidentialcomputing.googleapis.com",
     "eat_nonce": [
       "qIGVgs7PY4WidNridQ4yH6aqCFqahA1hOjAHf4Ji9dg",
-      "nGXcwV9R6vE8Drzn8HNBJb09LGaCMajdtoHxepkeN1Q",
+      "hl-FsZ1CGnDfnLBkvp1Qf1UEIi6AcFfGreaeO8DL0x4",
       "btw5J56lKxqKMMcQzZnvEEX4xAB4tO3D3vSl4cSmsMM"
     ],
     "hwmodel": "GCP_INTEL_TDX",
@@ -36,7 +36,7 @@
   },
   "nonceOrder": [
     "the Mac's nonce",
-    "the base64url SHA-256 of the job's raw X25519 public key",
+    "the base64url SHA-256 of the job's raw X-Wing public key, 1,216 bytes",
     "the base64url SHA-256 of the TLS key's public point, 65 bytes uncompressed"
   ]
 }

@@ -1,16 +1,20 @@
 """A part of a recording as the Mac seals it, and the reply as the server seals it back.
 
-The request's plaintext, version 1, opened with HPKE (X25519, HKDF-SHA256, ChaCha20-Poly1305, base mode) under the
-info string REQUEST_INFO:
+The request's plaintext, version 2, opened with HPKE (X-Wing, the hybrid of ML-KEM-768 and X25519, with HKDF-SHA256
+and AES-256-GCM, base mode, no associated data: xwing.SUITE) under the info string REQUEST_INFO:
 
-    1 byte    the layout's version, 1
-    32 bytes  the Mac's own X25519 public key, which the reply is sealed to
-    2 bytes   the language, one of the 25 the model takes, in ASCII ("en")
-    1 byte    the count of tracks, 1 or 2
+    1 byte       the layout's version, 2
+    1,216 bytes  the Mac's own X-Wing public key, which the reply is sealed to: its ML-KEM-768 encapsulation key,
+                 1,184 bytes, then its X25519 public key, 32 bytes
+    2 bytes      the language, one of the 25 the model takes, in ASCII ("en")
+    1 byte       the count of tracks, 1 or 2
     then, for each track:
-      1 byte  its source: 0 the microphone, 1 the system's audio; each source at most once
-      4 bytes its length, big-endian
-      ...     its .m4a
+      1 byte     its source: 0 the microphone, 1 the system's audio; each source at most once
+      4 bytes    its length, big-endian
+      ...        its .m4a
+
+Version 1, whose key was X25519's 32 bytes, is refused: the job's key is an X-Wing key, so nothing sealed for version 1
+opens, and a plaintext that names version 1 is not this layout.
 
 The reply's plaintext, sealed to the Mac's key under REPLY_INFO, is JSON:
 {"v": 1, "tracks": [{"source", "seconds", "segments": [{start, end, text, rawLabel}]}], "changed_since_loaded": [names]}.
@@ -18,9 +22,12 @@ The reply's plaintext, sealed to the Mac's key under REPLY_INFO, is JSON:
 
 import struct
 
-VERSION = 1
-REQUEST_INFO = b"spokenrecord-enclave request v1"
-REPLY_INFO = b"spokenrecord-enclave reply v1"
+import xwing
+
+VERSION = 2
+REQUEST_INFO = b"spokenrecord-enclave request v2"
+REPLY_INFO = b"spokenrecord-enclave reply v2"
+KEY = xwing.LENGTH
 SOURCES = {0: "microphone", 1: "system"}
 # The 25 languages Parakeet TDT 0.6B v3 takes, as its model card lists them at the commit weights.lock pins.
 LANGUAGES = frozenset({"en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt",
@@ -32,20 +39,23 @@ class BadPart(Exception):
 
 
 def parse(plain):
-    """(the Mac's public key, the language, [(source, bytes)]) from the opened plaintext, or BadPart."""
-    if len(plain) < 1 + 32 + 2 + 1 or plain[0] != VERSION:
-        raise BadPart("not version 1")
-    client = bytes(plain[1:33])
+    """(the Mac's public key, built, the language, [(source, bytes)]) from the opened plaintext, or BadPart."""
+    if len(plain) < 1 + KEY + 2 + 1 or plain[0] != VERSION:
+        raise BadPart("not version 2")
     try:
-        language = plain[33:35].decode("ascii")
+        client = xwing.public_key(plain[1:1 + KEY])
+    except ValueError:
+        raise BadPart("the Mac's key is not an X-Wing public key") from None
+    try:
+        language = plain[1 + KEY:3 + KEY].decode("ascii")
     except UnicodeDecodeError:
         raise BadPart("the language is not ASCII") from None
     if language not in LANGUAGES:
         raise BadPart("a language the model does not take")
-    count = plain[35]
+    count = plain[3 + KEY]
     if count not in (1, 2):
         raise BadPart("not one or two tracks")
-    tracks, at, seen = [], 36, set()
+    tracks, at, seen = [], 4 + KEY, set()
     for _ in range(count):
         if at + 5 > len(plain):
             raise BadPart("a track's header runs past the end")
@@ -64,7 +74,8 @@ def parse(plain):
 
 
 def build(client_public_key, language, tracks):
-    """The plaintext for (source name, bytes) tracks: what a Mac seals, for the tests and the fixtures."""
+    """The plaintext for the Mac's raw public key and (source name, bytes) tracks: what a Mac seals, for the tests and
+    the fixtures."""
     codes = {name: code for code, name in SOURCES.items()}
     out = bytes([VERSION]) + client_public_key + language.encode("ascii") + bytes([len(tracks)])
     for source, data in tracks:

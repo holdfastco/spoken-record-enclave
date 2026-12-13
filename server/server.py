@@ -19,7 +19,7 @@ loaded from an anonymous file in memory that has no name in any folder, closed b
 in the process alone. The base64url SHA-256 of that key's public point, 65 bytes uncompressed, is the third nonce of
 every token the server answers with, so that a Mac that checks the token knows the connection is the enclave's.
 
-  POST /attest      the ticket; body {"nonce": 43 characters of base64url}. Makes an X25519 pair for this ticket's
+  POST /attest      the ticket; body {"nonce": 43 characters of base64url}. Makes an X-Wing pair for this ticket's
                     job and answers {"token", "public_key"}: the launcher's token of type OIDC, audience
                     spokenrecord-enclave, with three nonces in this order: the caller's, the base64url SHA-256 of the
                     job's public key, and the TLS key's. A job's key whose ticket expires unused is destroyed.
@@ -58,18 +58,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from cryptography.hazmat.primitives.hpke import AEAD, KDF, KEM, Suite
 from cryptography.x509.oid import NameOID
 
 import changes
 import memory
 import parts
 import tickets as T
+import xwing
 
 # The server's version, logged at start; a release that changes nothing else changes this line, so that two releases
 # have two digests.
-VERSION = 2
+VERSION = 3
 AUDIENCE = "spokenrecord-enclave"
 TEE_SOCKET = "/run/container_launcher/teeserver.sock"
 OPEN_PORT = 8443
@@ -82,7 +81,7 @@ BODY_SECONDS = 120
 FINISHED_KEPT_SECONDS = 15 * 60
 CHANGED_LISTED = 50
 ATTEST_BODY_LIMIT = 1024
-SUITE = Suite(KEM.X25519, KDF.HKDF_SHA256, AEAD.CHACHA20_POLY1305)
+SUITE = xwing.SUITE
 NONCE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 HERE = os.path.dirname(os.path.abspath(__file__))
 TICKET_KEYS = os.path.join(HERE, "ticket-keys.json")
@@ -451,8 +450,7 @@ class OpenHandler(Quiet):
         except (ValueError, AttributeError, UnicodeDecodeError):
             log("attest_refused", code="attest.bad_nonce")
             return self.refuse(400, "attest.bad_nonce")
-        private = X25519PrivateKey.generate()
-        public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        private, public = xwing.generate()
         job = T.b64url(hashlib.sha256(public).digest())
         token = machine.launcher.token([nonce, job, machine.third_nonce])
         if not token:
@@ -531,7 +529,7 @@ class OpenHandler(Quiet):
             finally:
                 del private, sealed   # the job's key opens one request and no second
             try:
-                client_raw, language, tracks = parts.parse(plain)
+                client, language, tracks = parts.parse(plain)
             except parts.BadPart:
                 raise Refusal(400, "transcribe.bad_part") from None
             del plain
@@ -558,7 +556,6 @@ class OpenHandler(Quiet):
             changed = machine.changed()[:CHANGED_LISTED]
             times["walk"] = time.monotonic() - t
             t = time.monotonic()
-            client = X25519PublicKey.from_public_bytes(client_raw)
             reply = SUITE.encrypt(json.dumps({"v": 1, "tracks": out_tracks, "changed_since_loaded": changed},
                                              ensure_ascii=False).encode(), client, info=parts.REPLY_INFO)
             times["seal"] = time.monotonic() - t

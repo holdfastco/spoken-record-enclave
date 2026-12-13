@@ -18,11 +18,13 @@ sys.path.insert(0, os.path.join(ROOT, "server"))
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey  # noqa: E402
 
 import parts as P  # noqa: E402
 import server as S  # noqa: E402
 import tickets as T  # noqa: E402
+import xwing as X  # noqa: E402
 
 PROJECT = "a-made-up-project"
 INSTANCE = "1234567890123456789"
@@ -36,8 +38,24 @@ def ed25519(label):
     return Ed25519PrivateKey.from_private_bytes(seed(label))
 
 
-def x25519(label):
-    return X25519PrivateKey.from_private_bytes(seed(label))
+class XWingKey:
+    """An X-Wing pair as the tests hold it: the private key, and its public key's 1,216 bytes in .public."""
+
+    def __init__(self, private, public):
+        self.private, self.public = private, public
+
+    def public_key(self):
+        return X.public_key(self.public)
+
+
+def xwing(label):
+    """The X-Wing key whose 32-byte seed is the label's SHA-256, expanded as X-Wing's specification expands a seed:
+    SHAKE-256 to 96 bytes, the first 64 the ML-KEM-768 seed and the last 32 the X25519 private key. CryptoKit's
+    XWingMLKEM768X25519.PrivateKey(seedRepresentation:) makes the same key from the same 32 bytes, which
+    tests/test_xwing.py checks against keys CryptoKit made."""
+    expanded = hashlib.shake_256(seed(label)).digest(96)
+    return XWingKey(*X.from_parts(MLKEM768PrivateKey.from_seed_bytes(expanded[:64]),
+                                  X25519PrivateKey.from_private_bytes(expanded[64:])))
 
 
 def raw(public_key):
@@ -151,8 +169,8 @@ class Running:
 
 def seal_part(job_public_b64url, client_key, tracks, language="en"):
     """The body a Mac sends: the part's plaintext sealed to the job's key."""
-    recipient = X25519PublicKey.from_public_bytes(T.b64url_decode(job_public_b64url))
-    plain = P.build(raw(client_key.public_key()), language, tracks)
+    recipient = X.public_key(T.b64url_decode(job_public_b64url))
+    plain = P.build(client_key.public, language, tracks)
     return S.SUITE.encrypt(plain, recipient, info=P.REQUEST_INFO)
 
 

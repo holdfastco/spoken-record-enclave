@@ -2,7 +2,18 @@
 
 What a Mac and the transcription queue say to a machine running this image, and what it answers. Every refusal and
 every log line is in [codes.md](codes.md); the messages of each kind, made by this repository's code, are in
-[fixtures/](fixtures/), each key named by the label whose SHA-256 is its raw 32 bytes.
+[fixtures/](fixtures/), each key named by the label whose SHA-256 is its raw 32 bytes, or, for an X-Wing key, its 32-byte
+seed, which X-Wing's specification expands and CryptoKit's `XWingMLKEM768X25519.PrivateKey(seedRepresentation:)` takes.
+`request-cryptokit.json` is a part laid out and sealed by Apple's CryptoKit, which this repository's tests open.
+
+## The sealing
+
+Every sealed message, a part and its reply, is RFC 9180 HPKE, base mode, one message, with no associated data, under
+X-Wing, the hybrid of ML-KEM-768 and X25519 (HPKE KEM 0x647A), HKDF-SHA256 and AES-256-GCM: in CryptoKit
+`HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256`. The body is `enc || ciphertext`: the 1,120-byte encapsulated
+key, then the ciphertext with its 16-byte tag. An X-Wing public key is 1,216 bytes: its ML-KEM-768 encapsulation key,
+1,184 bytes, then its X25519 public key, 32 bytes, as CryptoKit's `rawRepresentation` gives it. Until release 3 the
+sealing was X25519 with ChaCha20-Poly1305 and the part's layout version 1; neither is accepted now.
 
 ## The ports
 
@@ -49,14 +60,14 @@ more than 15 minutes ahead. A ticket may attest once and begin one transcription
 
 Request: the ticket; `Content-Type: application/json`; body `{"nonce": "<43 characters of base64url>"}`.
 
-The server makes a new X25519 key pair for this ticket's job, and asks its launcher for a token of type OIDC, audience
+The server makes a new X-Wing key pair for this ticket's job, and asks its launcher for a token of type OIDC, audience
 `spokenrecord-enclave`, with exactly three nonces in this order:
 
 1. the caller's nonce;
-2. the base64url SHA-256 of the job's raw 32-byte X25519 public key, which is also the job's id;
+2. the base64url SHA-256 of the job's raw 1,216-byte X-Wing public key, which is also the job's id;
 3. the TLS key's hash, above.
 
-Answer 200: `{"token": "<the launcher's token>", "public_key": "<the job's raw public key, base64url>"}`. The ticket
+Answer 200: `{"token": "<the launcher's token>", "public_key": "<the job's raw 1,216-byte public key, base64url>"}`. The ticket
 is marked as having attested only then, once the token is had and the job's key is kept: a refusal of `/attest`,
 `server.not_loaded`, `attest.bad_nonce` or `attest.no_token` among them, leaves the ticket to ask again until it
 expires, and `attest.no_token` destroys the key it made. A Mac checks
@@ -67,15 +78,14 @@ unused is destroyed.
 ## POST /transcribe
 
 Request: the same ticket; `X-Job: <the job's id>`; `Content-Length`, at most 8 MiB; the body `enc || ciphertext`,
-RFC 9180 HPKE, base mode, X25519, HKDF-SHA256, ChaCha20-Poly1305, one message, sealed to the job's public key with the
-info string `spokenrecord-enclave request v1`.
+sealed as [the sealing](#the-sealing) says to the job's public key with the info string `spokenrecord-enclave request v2`.
 
-The plaintext, version 1:
+The plaintext, version 2:
 
 | Bytes | What |
 |---|---|
-| 1 | the layout's version, 1 |
-| 32 | the Mac's own X25519 public key, which the reply is sealed to |
+| 1 | the layout's version, 2 |
+| 1,216 | the Mac's own X-Wing public key, which the reply is sealed to |
 | 2 | the language, in ASCII: one of `bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk` |
 | 1 | the count of tracks, 1 or 2 |
 | per track: 1 | its source: 0 the microphone, 1 the system's audio; each at most once |
@@ -88,7 +98,7 @@ before a byte of the body is read, the part is in hand and `/ready` says busy. A
 destroys the job's key; the body is opened once, and the key is destroyed when it is.
 
 Answer 200, `Content-Type: application/octet-stream`: `enc || ciphertext` sealed to the Mac's key with the info string
-`spokenrecord-enclave reply v1`, whose plaintext is JSON:
+`spokenrecord-enclave reply v2`, whose plaintext is JSON:
 
 ```json
 {"v": 1,

@@ -13,13 +13,13 @@ import time
 import unittest
 
 from support import (INSTANCE, OTHER_KEY, PROJECT, QUEUE_KID, QUEUE_RAW, FakeLauncher, FakePipeline, P, Running,
-                     S, T, X25519PublicKey, ed25519, job_id, keys_file, raw, seal_part, ticket, x25519)
+                     S, T, X, ed25519, job_id, keys_file, raw, seal_part, ticket, xwing)
 
-CLIENT = x25519("a made-up Mac's key")
+CLIENT = xwing("a made-up Mac's key")
 
 
 def opened_reply(data):
-    return json.loads(S.SUITE.decrypt(data, CLIENT, info=P.REPLY_INFO))
+    return json.loads(S.SUITE.decrypt(data, CLIENT.private, info=P.REPLY_INFO))
 
 
 class Base(unittest.TestCase):
@@ -158,7 +158,8 @@ class Attest(Base):
         [nonces] = self.running.launcher.asked
         self.assertEqual(nonces, ["A" * 43, job_id(body["public_key"]), self.running.third])
         self.assertEqual(set(body), {"token", "public_key"})
-        self.assertEqual(len(T.b64url_decode(body["public_key"])), 32)
+        self.assertEqual(len(T.b64url_decode(body["public_key"])), 1216)
+        X.public_key(T.b64url_decode(body["public_key"]))   # an X-Wing public key, which builds
 
     def test_a_bad_nonce_is_refused(self):
         for nonce in ("short", "A" * 44, "A" * 42 + "=", 7):
@@ -239,7 +240,7 @@ class Transcribe(Base):
         self.assertFalse(self.running.get_ready()[1]["busy"], f"{code} left the machine busy")
 
     def test_no_job_for_this_ticket(self):
-        never_attested = T.b64url(raw(x25519("a job no one attested").public_key()))
+        never_attested = T.b64url(xwing("a job no one attested").public)
         self.assert_refused(self.send(self.ticket(), never_attested, [("microphone", b"m4a:1")]), 403,
                             "transcribe.no_job")
 
@@ -282,11 +283,21 @@ class Transcribe(Base):
                                  ([("microphone", b"m4a:1")], "xx")):
             tkt, public = self.attested()
             self.assert_refused(self.send(tkt, public, tracks, language), 400, "transcribe.bad_part")
-        tkt, public = self.attested()
-        body = S.SUITE.encrypt(b"\x02" + bytes(40), X25519PublicKey.from_public_bytes(T.b64url_decode(public)),
-                               info=P.REQUEST_INFO)
-        self.assert_refused(self.running.request("POST", "/transcribe", body, {T.HEADER: tkt, "X-Job": job_id(public)}),
-                            400, "transcribe.bad_part")
+        version_1 = b"\x01" + bytes(32) + b"en\x01\x00" + (3).to_bytes(4, "big") + b"m4a"
+        for plain in (version_1, P.build(b"\xff" * 1184 + bytes(32), "en", [("microphone", b"m4a:1")])):
+            tkt, public = self.attested()
+            body = S.SUITE.encrypt(plain, X.public_key(T.b64url_decode(public)), info=P.REQUEST_INFO)
+            self.assert_refused(self.running.request("POST", "/transcribe", body,
+                                                     {T.HEADER: tkt, "X-Job": job_id(public)}), 400, "transcribe.bad_part")
+        self.assertEqual(self.running.machine.pipeline.seen, [], "a part refused for its layout was transcribed")
+
+    def test_a_body_sealed_to_another_key_or_under_the_old_info(self):
+        for recipient, info in ((xwing("another job's key").public_key(), P.REQUEST_INFO), (None, b"spokenrecord-enclave request v1")):
+            tkt, public = self.attested()
+            plain = P.build(CLIENT.public, "en", [("microphone", b"m4a:1")])
+            body = S.SUITE.encrypt(plain, recipient or X.public_key(T.b64url_decode(public)), info=info)
+            self.assert_refused(self.running.request("POST", "/transcribe", body,
+                                                     {T.HEADER: tkt, "X-Job": job_id(public)}), 400, "transcribe.not_opened")
 
     def test_a_track_that_does_not_decode(self):
         tkt, public = self.attested()

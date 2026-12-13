@@ -1,12 +1,16 @@
 """Writes docs/fixtures/, the messages a Mac's code is held to, each made by this repository's own code with keys derived
 from fixed test labels, so that no private key is written and none is anyone's: a fixture names each key it needs by its
-label, and the key's raw 32 bytes are the SHA-256 of the label's UTF-8:
+label, and the SHA-256 of the label's UTF-8 is the key's raw 32 bytes, or, for the X-Wing keys of a job and a Mac, its
+32-byte seed, expanded as X-Wing's specification says (support.xwing):
 
     ticket.json               a ticket and the public key that signs it
     request-one-track.json    a part of one track sealed to a job's key, with the keys that open it
     request-two-tracks.json   a part of two tracks, the same
     reply.json                a reply sealed to a Mac's key, with the key that opens it
     token-claims.json         a token's claims as the launcher gives them, with the three nonces in their order
+
+docs/fixtures/request-cryptokit.json, a part sealed by Apple's CryptoKit, is written by tests/cryptokit/fixtures.swift on
+a Mac and not here.
 
 A sealed message holds a fresh ephemeral key, so each run writes new bytes: the fixtures are made once and committed,
 and tests/test_fixtures.py opens them. The tracks are invented bytes, not audio.
@@ -19,15 +23,15 @@ import hashlib
 import json
 import os
 
-from support import ROOT, P, S, T, ed25519, raw, x25519
+from support import ROOT, P, S, T, ed25519, raw, xwing
 
 OUT = os.path.join(ROOT, "docs", "fixtures")
 TICKET_LABEL = "fixtures: the queue's ticket key"
 JOB_LABEL = "fixtures: a job's key"
 CLIENT_LABEL = "fixtures: a Mac's key"
 TICKET_KEY = ed25519(TICKET_LABEL)
-JOB = x25519(JOB_LABEL)
-CLIENT = x25519(CLIENT_LABEL)
+JOB = xwing(JOB_LABEL)
+CLIENT = xwing(CLIENT_LABEL)
 TRACKS = {"microphone": b"invented bytes standing for the microphone's track",
           "system": b"invented bytes standing for the system audio's track"}
 
@@ -52,19 +56,19 @@ def main():
                           "ticket": T.b64url(data) + "." + T.b64url(TICKET_KEY.sign(data))})
     for name, sources in (("request-one-track.json", ["microphone"]), ("request-two-tracks.json", ["microphone", "system"])):
         tracks = [(s, TRACKS[s]) for s in sources]
-        plain = P.build(raw(CLIENT.public_key()), "en", tracks)
+        plain = P.build(CLIENT.public, "en", tracks)
         sealed = S.SUITE.encrypt(plain, JOB.public_key(), info=P.REQUEST_INFO)
         write(name, {"info": P.REQUEST_INFO.decode(), "jobKeyLabel": JOB_LABEL,
-                     "jobPublicKey": b64(raw(JOB.public_key())), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(raw(CLIENT.public_key())),
+                     "jobPublicKey": b64(JOB.public), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(CLIENT.public),
                      "language": "en", "tracks": [{"source": s, "bytes": b64(d)} for s, d in tracks],
                      "plaintext": b64(plain), "sealed": b64(sealed)})
     reply = {"v": 1, "tracks": [{"source": "microphone", "seconds": 600.0, "segments": [
         {"start": 0.32, "end": 2.88, "text": "Invented words for the fixture.", "rawLabel": "speaker_0"}]}],
         "changed_since_loaded": []}
     plain = json.dumps(reply).encode()
-    write("reply.json", {"info": P.REPLY_INFO.decode(), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(raw(CLIENT.public_key())),
+    write("reply.json", {"info": P.REPLY_INFO.decode(), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(CLIENT.public),
                          "plaintext": reply, "sealed": b64(S.SUITE.encrypt(plain, CLIENT.public_key(), info=P.REPLY_INFO))})
-    job_hash = T.b64url(hashlib.sha256(raw(JOB.public_key())).digest())
+    job_hash = T.b64url(hashlib.sha256(JOB.public).digest())
     write("token-claims.json", {
         "note": "the claims of a token as Confidential Space's launcher gives them, invented values; a Mac checks the "
                 "token's signature against Google's keys first, then these",
@@ -77,7 +81,7 @@ def main():
                                "gce": {"project_id": "a-made-up-project", "instance_id": "1234567890123456789",
                                        "instance_name": "sr-enclave-0a1b2c3d", "zone": "us-west1-a"},
                                "confidential_space": {"support_attributes": ["STABLE"]}}},
-        "nonceOrder": ["the Mac's nonce", "the base64url SHA-256 of the job's raw X25519 public key",
+        "nonceOrder": ["the Mac's nonce", "the base64url SHA-256 of the job's raw X-Wing public key, 1,216 bytes",
                        "the base64url SHA-256 of the TLS key's public point, 65 bytes uncompressed"]})
 
 

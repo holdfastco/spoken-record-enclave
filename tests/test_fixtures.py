@@ -11,7 +11,7 @@ import json
 import os
 import unittest
 
-from support import ROOT, P, S, T, ed25519, raw, x25519
+from support import ROOT, P, S, T, ed25519, raw, xwing
 
 FIXTURES = os.path.join(ROOT, "docs", "fixtures")
 
@@ -33,23 +33,24 @@ class TheFixtures(unittest.TestCase):
     def test_each_request_opens_with_the_jobs_key_to_its_layout(self):
         for name, count in (("request-one-track.json", 1), ("request-two-tracks.json", 2)):
             f = load(name)
-            job = x25519(f["jobKeyLabel"])
-            self.assertEqual(base64.b64decode(f["jobPublicKey"]), raw(job.public_key()))
-            plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), job, info=f["info"].encode())
+            job = xwing(f["jobKeyLabel"])
+            self.assertEqual(base64.b64decode(f["jobPublicKey"]), job.public)
+            plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), job.private, info=f["info"].encode())
             self.assertEqual(plain, base64.b64decode(f["plaintext"]))
-            client, language, tracks = P.parse(plain)
-            self.assertEqual(client, raw(x25519(f["clientKeyLabel"]).public_key()))
+            _, language, tracks = P.parse(plain)
+            self.assertEqual(plain[1:1 + P.KEY], xwing(f["clientKeyLabel"]).public)
+            self.assertEqual(base64.b64decode(f["clientPublicKey"]), xwing(f["clientKeyLabel"]).public)
             self.assertEqual(language, f["language"])
             self.assertEqual([(s, base64.b64encode(d).decode()) for s, d in tracks],
                              [(t["source"], t["bytes"]) for t in f["tracks"]])
             self.assertEqual(len(tracks), count)
-            self.assertEqual(f["info"], "spokenrecord-enclave request v1")
+            self.assertEqual(f["info"], "spokenrecord-enclave request v2")
 
     def test_the_reply_opens_with_the_macs_key(self):
         f = load("reply.json")
-        plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), x25519(f["clientKeyLabel"]), info=f["info"].encode())
+        plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), xwing(f["clientKeyLabel"]).private, info=f["info"].encode())
         self.assertEqual(json.loads(plain), f["plaintext"])
-        self.assertEqual(f["info"], "spokenrecord-enclave reply v1")
+        self.assertEqual(f["info"], "spokenrecord-enclave reply v2")
 
     def test_the_claims_hold_three_nonces_in_their_order(self):
         f = load("token-claims.json")

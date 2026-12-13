@@ -26,7 +26,7 @@ audio; an exception is named by its class alone. The log leaves the machine only
 | 411 | `transcribe.no_length` | no `Content-Length` |
 | 413 | `transcribe.too_large` | a body over 8 MiB, answered before any of it is read |
 | 400 | `transcribe.not_opened` | the body does not open with the job's key |
-| 400 | `transcribe.bad_part` | the opened part is not the layout of version 1, repeats a source, or names a language the model does not take |
+| 400 | `transcribe.bad_part` | the opened part is not the layout of version 2, carries a Mac's key that is not an X-Wing public key, repeats a source, or names a language the model does not take |
 | 400 | `transcribe.not_audio` | a track does not decode |
 | 400 | `transcribe.too_long` | a track is over 720 seconds |
 | 500 | `transcribe.failed` | the transcription itself failed; its class is logged |
