@@ -4,9 +4,12 @@
 # as the account enclave-pusher through Workload Identity Federation with no key: Google admits a token of this
 # repository's main branch and of nothing else, and that account may write to the registry and do nothing else. The
 # third build never pushes: it writes the archive a reader's ./build.sh writes, so that each pushed digest is shown to
-# be the one a reader's build gives. A run for any other branch, or for a pull request, builds all three as archives,
-# compares, and pushes nothing. The unit tests run first, on Linux, with the encryption library at the image's own
-# version.
+# be the one a reader's build gives. Once the three are one, the last job copies that image, by its digest and with its
+# commit's tag, from staging's registry to production's, acting as production's enclave-pusher the same way, an account
+# of production's own that a token of this repository's main branch alone may act as; the copy keeps the digest, and the
+# job fails unless production's registry answers it. A run for any other branch, or for a pull request, builds all three
+# as archives, compares, and pushes nothing. The unit tests run first, on Linux, with the encryption library at the
+# image's own version.
 name: build
 on:
   push:
@@ -77,12 +80,16 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.compare.outputs.digest }}
+      commit: ${{ steps.compare.outputs.commit }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: build-digest-*
           merge-multiple: true
       - name: The two digests are one
+        id: compare
         run: |
           set -euo pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -104,8 +111,61 @@ jobs:
           if len({r["digest"] for r in rows}) != 1:
               sys.exit("the digests differ; the layers' digests above show which layer")
           print(f"**One digest from three machines, pushed or written as a reader's build writes it: `{rows[0]['digest']}`**")
+          import os
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"digest={rows[0]['digest']}\ncommit={rows[0]['commit']}\n")
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-digests
           path: build-digests.csv
+
+  # Production's registry: the one image the three builds agree on, copied from staging's by its digest, never built
+  # again. Both registries are on one host, so each side has its own token, never a shared credential file.
+  production:
+    needs: compare
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DIGEST: ${{ needs.compare.outputs.digest }}
+      COMMIT: ${{ needs.compare.outputs.commit }}
+      FROM: us-west1-docker.pkg.dev/spokenrecord-staging/enclave/server
+      TO: us-west1-docker.pkg.dev/spokenrecord-production/enclave/server
+    steps:
+      - name: Google's token for staging's registry, to read the image
+        id: staging
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/368765606577/locations/global/workloadIdentityPools/github/providers/spoken-record-enclave
+          service_account: enclave-pusher@spokenrecord-staging.iam.gserviceaccount.com
+          token_format: access_token
+      - name: Google's token for production's registry, to write it
+        id: production
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/735602252164/locations/global/workloadIdentityPools/github/providers/spoken-record-enclave
+          service_account: enclave-pusher@spokenrecord-production.iam.gserviceaccount.com
+          token_format: access_token
+      - name: The image copied by its digest, and production's registry answering that digest
+        env:
+          STAGING_TOKEN: ${{ steps.staging.outputs.access_token }}
+          PRODUCTION_TOKEN: ${{ steps.production.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "the compare job named no digest"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "the compare job named no commit"; exit 1; }
+          skopeo --version
+          # The tokens go by files only this user reads, never on a command line or in the log.
+          creds="$(mktemp -d)"; trap 'rm -rf "$creds"' EXIT; chmod 700 "$creds"
+          ( umask 077
+            printf '{"auths":{"us-west1-docker.pkg.dev":{"auth":"%s"}}}' "$(printf 'oauth2accesstoken:%s' "$STAGING_TOKEN" | base64 -w0)" > "$creds/from.json"
+            printf '{"auths":{"us-west1-docker.pkg.dev":{"auth":"%s"}}}' "$(printf 'oauth2accesstoken:%s' "$PRODUCTION_TOKEN" | base64 -w0)" > "$creds/to.json" )
+          skopeo copy --preserve-digests --src-authfile "$creds/from.json" --dest-authfile "$creds/to.json" \
+            "docker://$FROM@$DIGEST" "docker://$TO:$COMMIT"
+          copied="$(skopeo inspect --authfile "$creds/to.json" --format '{{.Digest}}' "docker://$TO:$COMMIT")"
+          [ "$copied" = "$DIGEST" ] || { echo "production's registry answers $copied for $COMMIT, not $DIGEST"; exit 1; }
+          echo "### Production's registry holds \`$TO@$DIGEST\`, tagged $COMMIT, copied from staging's" | tee -a "$GITHUB_STEP_SUMMARY"

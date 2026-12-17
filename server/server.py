@@ -8,7 +8,7 @@ Two ports, each served by its own threads, so that /ready answers while a part i
   8443  TLS 1.3, open to the internet, for the Macs: POST /attest and POST /transcribe, and nothing else; any other
         request is 404. Every request carries the queue's ticket (tickets.py), checked before anything is made or read.
         At most 16 connections at once, each given 30 seconds for its handshake and headers together, however slowly
-        they come, and 120 seconds for its body.
+        they come, and 300 seconds for its body.
   8081  plain HTTP, which Google's firewall opens to the queue's subnet alone: GET /ready and nothing else.
 
 At start the server asks its launcher for a token, the one thing it ever asks of its machine, and reads from it its
@@ -79,7 +79,9 @@ MAX_BODY = 8 * 2**20                 # two tracks of 600 seconds at 32 kbit/s, 4
 MAX_TRACK_SECONDS = 720
 MAX_CONNECTIONS = 16
 HEADER_SECONDS = 30
-BODY_SECONDS = 120
+# A part's two tracks of 600 seconds, about 4.8 MB, arrive in 300 seconds at about 130 kbit/s upward. A slow body holds
+# the one machine for up to this long; one ticket is one account's one part, which bounds it.
+BODY_SECONDS = 300
 FINISHED_KEPT_SECONDS = 15 * 60
 CHANGED_LISTED = 50
 ATTEST_BODY_LIMIT = 1024

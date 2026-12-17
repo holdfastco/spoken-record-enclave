@@ -14,6 +14,8 @@ LENGTH = MLKEM_LENGTH + 32
 # The one suite the request and the reply are sealed with: CryptoKit's HPKE.Ciphersuite
 # .XWingMLKEM768X25519_SHA256_AES_GCM_256, base mode, no associated data.
 SUITE = Suite(KEM.MLKEM768_X25519, KDF.HKDF_SHA256, AEAD.AES_256_GCM)
+# A key of this process's own, used for nothing but the check below and never sent.
+_PROBE = X25519PrivateKey.generate()
 
 
 def raw(mlkem_public, x25519_public):
@@ -33,9 +35,17 @@ def generate():
 
 
 def public_key(data):
-    """The public key of 1,216 bytes, or ValueError when it is another length or either part is refused."""
+    """The public key of 1,216 bytes, or ValueError when it is another length, either part is refused, or its X25519
+    half is of low order. A low-order half, 32 zero bytes among them, gives every exchange with it the same all-zero
+    secret, so the X25519 half would add nothing to the sealing; the library takes such a half and refuses it only at
+    the exchange, which is the reply's sealing, after the part is transcribed. So an exchange is made here, with a key
+    of this process's own, and the library's refusal of its all-zero result refuses the key before any audio is read."""
     data = bytes(data)
     if len(data) != LENGTH:
         raise ValueError("not an X-Wing public key's length")
-    return MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(data[:MLKEM_LENGTH]),
-                                   X25519PublicKey.from_public_bytes(data[MLKEM_LENGTH:]))
+    x25519 = X25519PublicKey.from_public_bytes(data[MLKEM_LENGTH:])
+    try:
+        _PROBE.exchange(x25519)
+    except ValueError:
+        raise ValueError("the X25519 half is of low order") from None
+    return MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(data[:MLKEM_LENGTH]), x25519)

@@ -23,7 +23,7 @@ sealing was X25519 with ChaCha20-Poly1305 and the part's layout version 1; neith
 | 8081, plain HTTP | the queue's subnet alone, by Google's firewall | `GET /ready`; any other request 404 `request.not_found` |
 
 At most 16 connections at once on 8443; one beyond is closed at once. Each connection has 30 seconds, all told, for
-its handshake, its request line and its headers, however slowly they are sent, and 120 seconds to send its body.
+its handshake, its request line and its headers, however slowly they are sent, and 300 seconds to send its body.
 Every answer, a method not served or a request line that cannot be read among them, is `{"code"}`, and closes its
 connection.
 

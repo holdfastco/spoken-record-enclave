@@ -50,6 +50,26 @@ class TheLayout(unittest.TestCase):
             with self.assertRaises(P.BadPart, msg=name):
                 P.parse(plain)
 
+    def test_a_key_whose_x25519_half_is_of_low_order_is_refused(self):
+        # The seven X25519 values of low order, as libsodium lists them: 0, 1, the two of order 8, and p - 1, p and
+        # p + 1; and 0 with its top bit set, which X25519 reads as 0.
+        p = 2**255 - 19
+        lows = {
+            "32 zero bytes": bytes(32),
+            "1": (1).to_bytes(32, "little"),
+            "the first of order 8": bytes.fromhex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+            "the second of order 8": bytes.fromhex("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+            "p - 1": (p - 1).to_bytes(32, "little"),
+            "p": p.to_bytes(32, "little"),
+            "p + 1": (p + 1).to_bytes(32, "little"),
+            "0 with its top bit set": bytes(31) + b"\x80",
+        }
+        for version, track in ((2, ("microphone", b"abc")), (3, ("microphone", b"abc", None, False))):
+            P.parse(P.build(CLIENT, "en", [track], version=version))
+            for name, low in lows.items():
+                with self.assertRaises(P.BadPart, msg=f"version {version}, {name}"):
+                    P.parse(P.build(CLIENT[:-32] + low, "en", [track], version=version))
+
     def test_version_3_reads_each_tracks_state_and_whether_it_is_asked_back(self):
         tracks = [("microphone", b"m" * 10, b"a state", True), ("system", b"s" * 5, None, False)]
         plain = P.build(CLIENT, "en", tracks, 3)

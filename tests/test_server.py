@@ -292,6 +292,19 @@ class Transcribe(Base):
                                                      {T.HEADER: tkt, "X-Job": job_id(public)}), 400, "transcribe.bad_part")
         self.assertEqual(self.running.machine.pipeline.seen, [], "a part refused for its layout was transcribed")
 
+    def test_a_mac_key_whose_x25519_half_is_32_zero_bytes_is_refused_before_any_audio_is_decoded(self):
+        decoded = []
+        machine = self.running.machine
+        decode = machine.decode
+        machine.decode = lambda data: decoded.append(data) or decode(data)
+        tkt, public = self.attested()
+        plain = P.build(CLIENT.public[:-32] + bytes(32), "en", [("microphone", b"m4a:10")])
+        body = S.SUITE.encrypt(plain, X.public_key(T.b64url_decode(public)), info=P.REQUEST_INFO)
+        self.assert_refused(self.running.request("POST", "/transcribe", body,
+                                                 {T.HEADER: tkt, "X-Job": job_id(public)}), 400, "transcribe.bad_part")
+        self.assertEqual(decoded, [], "a track of a part with a low-order key was decoded")
+        self.assertEqual(machine.pipeline.seen, [], "a part with a low-order key was transcribed")
+
     def test_a_body_sealed_to_another_key_or_under_the_old_info(self):
         for recipient, info in ((xwing("another job's key").public_key(), P.REQUEST_INFO), (None, b"spokenrecord-enclave request v1")):
             tkt, public = self.attested()
