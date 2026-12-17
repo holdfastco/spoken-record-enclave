@@ -238,6 +238,11 @@ class Transcribe(Base):
         got, data, _ = result
         self.assertEqual((got, json.loads(data)), (status, {"code": code}))
         self.assertEqual(self.running.machine.keys_waiting(), 0, f"{code} left the job's key")
+        # The handler writes a refusal before its caller's `finally` clears the part in hand, so /ready read at once can
+        # still say busy: it is given up to two seconds to say not busy.
+        deadline = time.monotonic() + 2
+        while self.running.get_ready()[1]["busy"] and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.assertFalse(self.running.get_ready()[1]["busy"], f"{code} left the machine busy")
 
     def test_no_job_for_this_ticket(self):
