@@ -134,6 +134,15 @@ class TheKeysFile(unittest.TestCase):
         for project, entries in data.items():
             self.assertLessEqual(len(T.load_keys(json.dumps(data), project)), 2)
 
+    def test_the_images_file_holds_staging_and_production_each_with_its_one_key(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "ticket-keys.json")
+        with open(path) as f:
+            text = f.read()
+        self.assertEqual(set(json.loads(text)), {"spokenrecord-staging", "spokenrecord-production"})
+        self.assertEqual(set(T.load_keys(text, "spokenrecord-staging")), {"74e14e39428f6199"})
+        self.assertEqual(set(T.load_keys(text, "spokenrecord-production")), {"3caa7ba24ad4c8a4"})
+
 
 class NoIdentity(Base):
     def make(self, **kwargs):

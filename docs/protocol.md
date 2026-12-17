@@ -51,7 +51,8 @@ fields:
 | `part` | the part's number |
 | `exp` | when it expires, in Unix seconds, three minutes after the queue gives it |
 
-The image's [ticket-keys.json](../server/ticket-keys.json) holds, for each Google project, at most two public keys.
+The image's [ticket-keys.json](../server/ticket-keys.json) holds, for each Google project, at most two public keys: today
+one for `spokenrecord-staging` and one for `spokenrecord-production`, each the public half of its queue's ticket key.
 A machine reads its project and its instance id from its launcher's token at start, and accepts only the keys filed
 under its own project and only tickets naming its own instance. It allows 5 seconds past `exp`, and refuses an `exp`
 more than 15 minutes ahead. A ticket may attest once and begin one transcription.
