@@ -70,7 +70,7 @@ import xwing
 
 # The server's version, logged at start; a release that changes nothing else changes this line, so that two releases
 # have two digests.
-VERSION = 3
+VERSION = 4
 AUDIENCE = "spokenrecord-enclave"
 TEE_SOCKET = "/run/container_launcher/teeserver.sock"
 OPEN_PORT = 8443
