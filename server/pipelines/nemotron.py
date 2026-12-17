@@ -147,5 +147,7 @@ def run(h, audio, language, state=None, **_):
         turns.append({"start": float(begin), "end": float(end), "speaker": speaker})
     # A state is handed out only if the loop ran exactly once in the call, on this one track.
     out = state_out(call["end"]) if call["runs"] == 1 else None
+    # Carried only if the loop started from the state handed in: a call in which the loop never ran is answered fresh.
+    carried = call["carried"]
     call.clear()
-    return {"turns": sorted(turns, key=lambda t: (t["start"], t["end"])), "carried": state is not None, "state": out}
+    return {"turns": sorted(turns, key=lambda t: (t["start"], t["end"])), "carried": carried, "state": out}

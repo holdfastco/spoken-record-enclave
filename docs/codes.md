@@ -32,7 +32,8 @@ audio; an exception is named by its class alone. The log leaves the machine only
 | 500 | `transcribe.failed` | the transcription itself failed; its class is logged |
 | 404 | `request.not_found` | any other method or path, and a request line or header that cannot be read, on either port |
 
-Every refusal on `/transcribe` after the job's key is found destroys that key.
+Every refusal on `/transcribe` after the job's key is found destroys that key. No refusal of `/attest` marks its
+ticket: a ticket is marked as having attested only when the launcher's token is had and the job's key is kept.
 
 ## A state not used
 
@@ -45,8 +46,7 @@ A state that is not used never refuses its part: the track is diarised from a fr
 | `state.bad_length` | fewer than 10 bytes, more than 634,378, or not exactly 551,178 bytes and 2,080 for each frame its buffer states |
 | `state.bad_version` | its first byte is not the state's version, 1 |
 | `state.bad_number` | its buffer states more than 40 frames, its count of silent frames is over 2,147,483,647, a number is not finite, or a prediction is outside 0 to 1 |
-| `state.failed` | the reader took it and the diariser failed on it; the track was diarised again from a fresh state | No refusal of `/attest` marks its
-ticket: a ticket is marked as having attested only when the launcher's token is had and the job's key is kept.
+| `state.failed` | the reader took it and the diariser failed on it; the track was diarised again from a fresh state |
 
 ## Log lines
 
