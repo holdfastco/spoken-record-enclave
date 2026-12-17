@@ -1,0 +1,42 @@
+{
+  "info": "spokenrecord-enclave reply v2",
+  "clientKeyLabel": "fixtures: a Mac's key",
+  "clientPublicKey": "6JiziNhbila6jqWrLdJ6/gg+KFpZY9J2eFoceWlFsfjM73RePmUY6SuJu+EVj/MxU3AbTUFBz+O/ERtbfqC+h9GoPUYo6RqQtMBzYTkWlGudQRBpMnFnQlKbocgJBjKDeBZVPfYw83i19qO9FedlvSY799AS7IiFoqmyDwYFlRYoJmVYA9UDkiekUhTPWTJe0XID+AYUaWtzTtCUWlpJ3QuyWjzDCCfKdMMgTzCBGPrFVyEcBiphH3lmguhno7FtgaVmNiqDsKhA3zyD5tS2nazBOdIoLYB0TjssKVdASaTMGzKwmTFeOMe2qriyEWGgXwuP52dZOim8DUTOUqin94hawXMf4eWONIvHonWNcgOs27OthtPNJpKNw4VN9SxSAoatritfUMG4BmtJxUZ2nEZt0ley5cAtTBkcq6Af+5CUKtcimTJpAdFJGrOCEep86Tccu6klunQYuGSt0KgOU/iroZTNtEZtzSx+gIgFdfKMDcS4/XbOCJoQoHwjhVqfadkze/nNeBkC6eBWqbeURSgzKfkAx3u09NOps0cQUIkBXTgQ02gBoEdMaEQNkUzA6JiMfJg+JDxxnUJYO7w6NWaRr7K4r/txXzUv/pufjQpbzWo6Z4JHphwOrGBRSYdW/RVXPScJWTXOQig122oTSDg67bjNxHW23ARtRcsHU2mya8CXZkZ4aYxlqgycukdmNCiLDvYWrSF4T3UBZlsl4EdG60SvIbWHXFqEvtHPd5eVTqKOUWEqlqCnasTLZ/UJXcmPfUS9YForDvZoisDE2WAZoruFTDBm1Td+6rZYhAdGbPFN9CqDW5B0UeLNSjfEzwlBSfQYeckGohkolsKh9oOMtvEtaJBgDCO57pJUH1JfiibO/sKmUZaGyfA9oPi+pRx1pWGooIoylaM6KjqtYtNfpaK6W4iQCEs04qgZOchOleS066fE1EtQwuJxwbBeGPguSwxffAaFWEw9pScL1rCE43FntSNIiRplMuQMrFQDTTBAJbl0WThZv5do6xuh3QU6qkbL80oMyVZ4x5Vc3EVDZRykjYkBsXcx+UpwujEv6pCcQkx1yZcGs4gFMBevbcmb8ox6ACe/EHPHZko4giajThkalPSuS2uZl+aIaaMkABtAbHNcrmok5gCK8iCRS1N7vYi1y+mp/5VOQgE6/8UeKZMSDnjFbTQWxYMf93MpwiKt7Lt8gKuRcGhSNdFClKUeDPGcuNIDE1gDWVCIYvhqE5FkaCMc6GW3LsybUIArcFGJYnZ9hTKbbXeh0qY8FvGrduEV6LDFEffKZ2Msj2Y9ZBcxmWKZksif+OCHyoZNh+cbQfckcERPBqm+2uJ+ZReg35gN2GxkYwoxOVKnuLufUEEGM1A+N1mHC6IGKVVxfgRKDdZ9bmeHjnI5Cys/81powfZLS/pKw5cz9qFVq0RHOETJvmOaAQRvpRoLXTd684uo/lYRUtUlIKbFule/Y3VuCxAUpPqqa2wsx2LPboJ7bUCMm4U+9/QfADVY3GhfVLGxcNZCx1MpVaVbnrNXSY71dza76LmAINJ1OjEGwAnpQYFaNhRt100UYXImYfF766Y8EIz009HIT1lpP3DPxfUy0A6f/65Xg1/5NewWTQ==",
+  "plaintext": {
+    "v": 2,
+    "tracks": [
+      {
+        "source": "microphone",
+        "seconds": 600.0,
+        "segments": [
+          {
+            "start": 0.32,
+            "end": 2.88,
+            "text": "Invented words for the fixture.",
+            "rawLabel": "speaker_0"
+          }
+        ],
+        "voices": "carried",
+        "stateRefused": null,
+        "state": "aW52ZW50ZWQgYnl0ZXMgc3RhbmRpbmcgZm9yIHRoZSBzdGF0ZSBhdCB0aGUgbWljcm9waG9uZSdzIHRyYWNrJ3MgZW5k"
+      },
+      {
+        "source": "system",
+        "seconds": 600.0,
+        "segments": [
+          {
+            "start": 3.04,
+            "end": 5.6,
+            "text": "More invented words.",
+            "rawLabel": "speaker_1"
+          }
+        ],
+        "voices": "fresh",
+        "stateRefused": "state.bad_version",
+        "state": null
+      }
+    ],
+    "changed_since_loaded": []
+  },
+  "sealed": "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"
+}

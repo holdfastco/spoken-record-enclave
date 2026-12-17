@@ -40,10 +40,11 @@ class SealedByCryptoKit(unittest.TestCase):
         plain = S.SUITE.decrypt(self.sealed, self.job.private, info=P.REQUEST_INFO)
         self.assertEqual(plain, base64.b64decode(self.f["plaintext"]))
         self.assertEqual(len(self.sealed), 1120 + len(plain) + 16)
-        client, language, tracks = P.parse(plain)
+        version, client, language, tracks = P.parse(plain)
+        self.assertEqual(version, 2)
         self.assertEqual(plain[1:1 + P.KEY], xwing(self.f["clientKeyLabel"]).public)
         self.assertEqual(language, self.f["language"])
-        self.assertEqual([(s, base64.b64encode(d).decode()) for s, d in tracks],
+        self.assertEqual([(t.source, base64.b64encode(t.audio).decode()) for t in tracks],
                          [(t["source"], t["bytes"]) for t in self.f["tracks"]])
         # the reply sealed to the key CryptoKit made opens with the key made here from the same label
         reply = S.SUITE.encrypt(b'{"v": 1}', client, info=P.REPLY_INFO)

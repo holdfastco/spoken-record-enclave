@@ -44,8 +44,8 @@ class Base(unittest.TestCase):
         self.assertEqual(status, 200, body)
         return tkt, body["public_key"]
 
-    def send(self, tkt, public, tracks, language="en", job=None, headers=None):
-        body = seal_part(public, CLIENT, tracks, language)
+    def send(self, tkt, public, tracks, language="en", job=None, headers=None, version=2):
+        body = seal_part(public, CLIENT, tracks, language, version)
         h = {T.HEADER: tkt, "X-Job": job or job_id(public), "Content-Type": "application/octet-stream"}
         h.update(headers or {})
         return self.running.request("POST", "/transcribe", body, h)
@@ -157,7 +157,8 @@ class Attest(Base):
         self.assertEqual(status, 200)
         [nonces] = self.running.launcher.asked
         self.assertEqual(nonces, ["A" * 43, job_id(body["public_key"]), self.running.third])
-        self.assertEqual(set(body), {"token", "public_key"})
+        self.assertEqual(set(body), {"token", "public_key", "layouts"})
+        self.assertEqual(body["layouts"], [2, 3])
         self.assertEqual(len(T.b64url_decode(body["public_key"])), 1216)
         X.public_key(T.b64url_decode(body["public_key"]))   # an X-Wing public key, which builds
 
@@ -310,7 +311,7 @@ class Transcribe(Base):
 
     def test_a_transcription_that_fails_is_failed_its_key_gone_busy_cleared_and_nothing_finished(self):
         class Failing:
-            def transcribe(self, audio, language, times):
+            def transcribe(self, audio, language, times, state=None):
                 raise MemoryError("made up")
         self.running.machine.pipeline = Failing()
         tkt, public = self.attested()

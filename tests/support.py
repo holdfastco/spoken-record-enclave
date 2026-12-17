@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -15,12 +16,15 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "server"))
+sys.path.insert(1, os.path.join(ROOT, "server", "pipelines"))
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey  # noqa: E402
 
+import diariser_state as DS  # noqa: E402
+import join as J  # noqa: E402
 import parts as P  # noqa: E402
 import server as S  # noqa: E402
 import tickets as T  # noqa: E402
@@ -116,16 +120,59 @@ def fake_decode(data):
 
 
 class FakePipeline:
+    """Stands in for the whole pipeline: each track one segment, and no state handed out."""
+
     def __init__(self, hold=None):
         self.hold = hold          # a threading.Event the test sets to let a transcription finish
         self.seen = []
+        self.states = []
 
-    def transcribe(self, audio, language, times):
+    def transcribe(self, audio, language, times, state=None):
         self.seen.append((audio.seconds, language))
+        self.states.append(state)
         if self.hold is not None:
             self.hold.wait(10)
         times["parakeet"] = times.get("parakeet", 0.0) + 0.001
-        return [{"start": 0.0, "end": 1.0, "text": "made-up words", "rawLabel": "speaker_0"}]
+        return {"segments": [{"start": 0.0, "end": 1.0, "text": "made-up words", "rawLabel": "speaker_0"}],
+                "voices": "fresh", "stateRefused": None, "state": None}
+
+
+def a_state(fifo_frames=0, value=0.5, silent=7):
+    """A state of version 1 that the reader takes: every float the value given, the predictions as well."""
+    floats = lambda n: struct.pack("<f", value) * n  # noqa: E731
+    return DS.write(silent, floats(DS.CACHE_FRAMES * DS.DIM), floats(DS.CACHE_FRAMES * DS.SPEAKERS),
+                    floats(fifo_frames * DS.DIM), floats(fifo_frames * DS.SPEAKERS), floats(DS.DIM))
+
+
+class StandInWords:
+    """Stands in for Parakeet: two words a second apart."""
+
+    @staticmethod
+    def run(h, audio, language, **_):
+        return {"words": [{"word": "made-up", "start": 0.1, "end": 0.4}, {"word": "words", "start": 1.6, "end": 1.9}]}
+
+
+class StandInDiariser:
+    """Stands in for nemotron.run: records the state each call is given, raises when told to, and hands out the state
+    it is set to, by default one that starts with the count of its calls, so each call's state can be told apart."""
+
+    def __init__(self, raise_with_state=False, raise_always=False, hands_out="counted"):
+        self.raise_with_state, self.raise_always, self.hands_out = raise_with_state, raise_always, hands_out
+        self.given = []
+
+    def run(self, h, audio, language, state=None, **_):
+        self.given.append(state)
+        if self.raise_always or (state is not None and self.raise_with_state):
+            raise FloatingPointError("the stand-in failed")
+        out = a_state(silent=len(self.given)) if self.hands_out == "counted" else self.hands_out
+        return {"turns": [{"start": 0.0, "end": 1.0, "speaker": "speaker_0"}, {"start": 1.5, "end": 2.0,
+                                                                              "speaker": "speaker_1"}],
+                "carried": state is not None, "state": out}
+
+
+def stand_in_pipeline(diariser=None):
+    """The server's own Pipeline, its join the image's, with Parakeet and Nemotron stood in for."""
+    return S.Pipeline(J, ("parakeet", StandInWords, None), ("nemotron", diariser or StandInDiariser(), None))
 
 
 class Running:
@@ -167,10 +214,10 @@ class Running:
         return status, json.loads(data)
 
 
-def seal_part(job_public_b64url, client_key, tracks, language="en"):
+def seal_part(job_public_b64url, client_key, tracks, language="en", version=2):
     """The body a Mac sends: the part's plaintext sealed to the job's key."""
     recipient = X.public_key(T.b64url_decode(job_public_b64url))
-    plain = P.build(client_key.public, language, tracks)
+    plain = P.build(client_key.public, language, tracks, version)
     return S.SUITE.encrypt(plain, recipient, info=P.REQUEST_INFO)
 
 

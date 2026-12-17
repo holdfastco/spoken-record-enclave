@@ -6,22 +6,29 @@ label, and the SHA-256 of the label's UTF-8 is the key's raw 32 bytes, or, for t
     ticket.json               a ticket and the public key that signs it
     request-one-track.json    a part of one track sealed to a job's key, with the keys that open it
     request-two-tracks.json   a part of two tracks, the same
+    request-states.json       a part of the layout of version 3: two tracks, a state for the microphone's and none for
+                              the system audio's, each asked back, the same
     reply.json                a reply sealed to a Mac's key, with the key that opens it
+    reply-states.json         a reply of "v": 2, the microphone's track carried with a state and the system audio's
+                              fresh with its state refused, the same
     token-claims.json         a token's claims as the launcher gives them, with the three nonces in their order
 
 docs/fixtures/request-cryptokit.json, a part sealed by Apple's CryptoKit, is written by tests/cryptokit/fixtures.swift on
 a Mac and not here.
 
 A sealed message holds a fresh ephemeral key, so each run writes new bytes: the fixtures are made once and committed,
-and tests/test_fixtures.py opens them. The tracks are invented bytes, not audio.
+and tests/test_fixtures.py opens them. The tracks and the states are invented bytes, not audio and not a state the
+reader takes. Named on the command line, only those fixtures are written, so that a new fixture leaves the committed
+ones' bytes as they are:
 
-    PYTHONDONTWRITEBYTECODE=1 python3 tests/make_fixtures.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/make_fixtures.py [request-states.json reply-states.json]
 """
 
 import base64
 import hashlib
 import json
 import os
+import sys
 
 from support import ROOT, P, S, T, ed25519, raw, xwing
 
@@ -34,13 +41,20 @@ JOB = xwing(JOB_LABEL)
 CLIENT = xwing(CLIENT_LABEL)
 TRACKS = {"microphone": b"invented bytes standing for the microphone's track",
           "system": b"invented bytes standing for the system audio's track"}
+STATES = {"microphone": b"invented bytes standing for the diariser's state the microphone's track's previous part left",
+          "system": None}
 
 
 def b64(data):
     return base64.b64encode(data).decode()
 
 
+ONLY = set(sys.argv[1:])
+
+
 def write(name, value):
+    if ONLY and name not in ONLY:
+        return
     with open(os.path.join(OUT, name), "w") as f:
         json.dump(value, f, indent=2)
         f.write("\n")
@@ -62,6 +76,27 @@ def main():
                      "jobPublicKey": b64(JOB.public), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(CLIENT.public),
                      "language": "en", "tracks": [{"source": s, "bytes": b64(d)} for s, d in tracks],
                      "plaintext": b64(plain), "sealed": b64(sealed)})
+    tracks = [(s, TRACKS[s], STATES[s], True) for s in ("microphone", "system")]
+    plain = P.build(CLIENT.public, "en", tracks, 3)
+    sealed = S.SUITE.encrypt(plain, JOB.public_key(), info=P.REQUEST_INFO)
+    write("request-states.json", {"info": P.REQUEST_INFO.decode(), "version": 3, "jobKeyLabel": JOB_LABEL,
+                                  "jobPublicKey": b64(JOB.public), "clientKeyLabel": CLIENT_LABEL,
+                                  "clientPublicKey": b64(CLIENT.public), "language": "en",
+                                  "tracks": [{"source": s, "bytes": b64(d), "state": None if st is None else b64(st),
+                                              "askBack": ask} for s, d, st, ask in tracks],
+                                  "plaintext": b64(plain), "sealed": b64(sealed)})
+    reply = {"v": 2, "tracks": [
+        {"source": "microphone", "seconds": 600.0, "segments": [
+            {"start": 0.32, "end": 2.88, "text": "Invented words for the fixture.", "rawLabel": "speaker_0"}],
+         "voices": "carried", "stateRefused": None,
+         "state": T.b64url(b"invented bytes standing for the state at the microphone's track's end")},
+        {"source": "system", "seconds": 600.0, "segments": [
+            {"start": 3.04, "end": 5.6, "text": "More invented words.", "rawLabel": "speaker_1"}],
+         "voices": "fresh", "stateRefused": "state.bad_version", "state": None}],
+        "changed_since_loaded": []}
+    plain = json.dumps(reply).encode()
+    write("reply-states.json", {"info": P.REPLY_INFO.decode(), "clientKeyLabel": CLIENT_LABEL, "clientPublicKey": b64(CLIENT.public),
+                                "plaintext": reply, "sealed": b64(S.SUITE.encrypt(plain, CLIENT.public_key(), info=P.REPLY_INFO))})
     reply = {"v": 1, "tracks": [{"source": "microphone", "seconds": 600.0, "segments": [
         {"start": 0.32, "end": 2.88, "text": "Invented words for the fixture.", "rawLabel": "speaker_0"}]}],
         "changed_since_loaded": []}

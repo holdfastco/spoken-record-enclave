@@ -20,13 +20,14 @@ in the process alone. The base64url SHA-256 of that key's public point, 65 bytes
 every token the server answers with, so that a Mac that checks the token knows the connection is the enclave's.
 
   POST /attest      the ticket; body {"nonce": 43 characters of base64url}. Makes an X-Wing pair for this ticket's
-                    job and answers {"token", "public_key"}: the launcher's token of type OIDC, audience
+                    job and answers {"token", "public_key", "layouts"}: the launcher's token of type OIDC, audience
                     spokenrecord-enclave, with three nonces in this order: the caller's, the base64url SHA-256 of the
-                    job's public key, and the TLS key's. A job's key whose ticket expires unused is destroyed.
+                    job's public key, and the TLS key's; and the layouts of a part this image takes, [2, 3]. A job's
+                    key whose ticket expires unused is destroyed.
   POST /transcribe  the same ticket, and X-Job, the base64url SHA-256 of the job's public key; the body, at most 8 MiB
                     with its Content-Length given, is enc || ciphertext (parts.py), opened with the job's key, which is
-                    then destroyed. The part's one or two tracks are transcribed one after another and answered sealed
-                    to the Mac's key, with, in the clear, X-Track-Seconds, X-Server-Seconds and X-Server-Parts. From the
+                    then destroyed. The part's one or two tracks are transcribed one after another, each from the
+                    diariser's state its own track carried in a part of version 3, and answered sealed to the Mac's key, with, in the clear, X-Track-Seconds, X-Server-Seconds and X-Server-Parts. From the
                     moment its checks pass, before a byte of its body is read, the part is in hand: /ready says busy,
                     and a second part is refused 503 transcribe.busy and the first goes on untouched.
   GET  /ready       on 8081: {"loaded", "busy", "finished": [{"ticket", "seconds"}]}, each ticket finished in the last
@@ -61,6 +62,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 import changes
+import diariser_state as DS
 import memory
 import parts
 import tickets as T
@@ -73,7 +75,7 @@ AUDIENCE = "spokenrecord-enclave"
 TEE_SOCKET = "/run/container_launcher/teeserver.sock"
 OPEN_PORT = 8443
 READY_PORT = 8081
-MAX_BODY = 8 * 2**20                 # a part's two tracks of 600 seconds at 32 kbit/s, 4.8 MB, with room
+MAX_BODY = 8 * 2**20                 # two tracks of 600 seconds at 32 kbit/s, 4.8 MB, and two full states, 6.1 MB sealed
 MAX_TRACK_SECONDS = 720
 MAX_CONNECTIONS = 16
 HEADER_SECONDS = 30
@@ -197,31 +199,64 @@ def tls_context(pem):
 class Pipeline:
     """The image's pipeline, its models loaded once: Parakeet's words with times, Nemotron's turns, and the join."""
 
-    def __init__(self, name, weights, device):
+    def __init__(self, join, words, diariser):
+        """join, the join's module; words and diariser, each (its name, its module, its loaded handle)."""
+        self.join = join
+        (self.words_model, words_module, words_handle), (self.diariser, diariser_module, diariser_handle) = words, diariser
+        self.modules = {self.words_model: words_module, self.diariser: diariser_module}
+        self.handles = {self.words_model: words_handle, self.diariser: diariser_handle}
+
+    @classmethod
+    def load(cls, name, weights, device):
         sys.path.insert(0, os.path.join(HERE, "pipelines"))
         import importlib
         import join as J
-        self.join = J
-        self.words_model, self.diariser = J.PIPELINES[name]
-        self.modules, self.handles = {}, {}
-        for m in (self.words_model, self.diariser):
-            self.modules[m] = importlib.import_module(m)
-            self.handles[m] = self.modules[m].load(weights, device)
+        loaded = []
+        for m in J.PIPELINES[name]:
+            module = importlib.import_module(m)
+            loaded.append((m, module, module.load(weights, device)))
             log("model_loaded", seconds_since_start=round(time.monotonic() - START, 3))
+        return cls(J, *loaded)
 
-    def transcribe(self, audio, language, times):
-        """One track's segments; each model's seconds and the join's go into times, by name."""
+    def transcribe(self, audio, language, times, state=None):
+        """One track, from the diariser's state its part carried for it, or from a fresh state when it carried none:
+        {"segments", "voices": "carried" or "fresh", "stateRefused": None or the code of a state handed in and not
+        used, "state": the state at the track's end as diariser_state's bytes, or None}. Each model's seconds and the
+        join's go into times, by name.
+
+        A state the reader refuses is never handed to the diariser. A state the reader takes and the diariser fails on
+        is not used either: the track is diarised again from a fresh state, so that a state nothing on the Mac will
+        change does not fail its part at every try. A failure from a fresh state is the part's failure."""
         t = time.monotonic()
         primary = self.modules[self.words_model].run(self.handles[self.words_model], audio, language)
         times[self.words_model] = times.get(self.words_model, 0.0) + time.monotonic() - t
         t = time.monotonic()
-        turns = self.modules[self.diariser].run(self.handles[self.diariser], audio, language)["turns"]
+        refused, given = None, None
+        if state is not None:
+            try:
+                given = DS.read(state)
+            except DS.Refused as r:
+                refused = r.code
+                log("state_refused", code=r.code)
+        module, handle = self.modules[self.diariser], self.handles[self.diariser]
+        try:
+            diarised = module.run(handle, audio, language, state=given)
+        except Exception as e:  # noqa: BLE001 - its class, never its text
+            if given is None:
+                raise
+            refused = "state.failed"
+            log("state_refused", code=refused, error=type(e).__name__)
+            given = None
+            diarised = module.run(handle, audio, language, state=None)
+        del given
         times[self.diariser] = times.get(self.diariser, 0.0) + time.monotonic() - t
         t = time.monotonic()
         words = [w for w in primary["words"] if w["word"].strip()]
-        segments = self.join.group(self.join.assign(words, turns))
+        segments = self.join.group(self.join.assign(words, diarised["turns"]))
         times["join"] = times.get("join", 0.0) + time.monotonic() - t
-        return segments
+        carried = bool(diarised.get("carried")) and refused is None
+        return {"segments": segments, "voices": "carried" if carried else "fresh", "stateRefused": refused,
+                "state": diarised.get("state")}
 
 
 def decode_m4a(data):
@@ -472,7 +507,8 @@ class OpenHandler(Quiet):
             log("attest_refused", code="ticket.used")
             return self.refuse(409, "ticket.used")
         log("attested", attests=attests)
-        return self.send(200, json.dumps({"token": token, "public_key": T.b64url(public)}).encode())
+        return self.send(200, json.dumps({"token": token, "public_key": T.b64url(public),
+                                          "layouts": list(parts.VERSIONS)}).encode())
 
     def transcribe(self):
         machine = self.server.machine
@@ -529,34 +565,48 @@ class OpenHandler(Quiet):
             finally:
                 del private, sealed   # the job's key opens one request and no second
             try:
-                client, language, tracks = parts.parse(plain)
+                layout, client, language, tracks = parts.parse(plain)
             except parts.BadPart:
                 raise Refusal(400, "transcribe.bad_part") from None
             del plain
             times["open"] = time.monotonic() - t
             t = time.monotonic()
             decoded = []
-            for source, data in tracks:
+            for track in tracks:
                 try:
-                    audio = machine.decode(data)
+                    audio = machine.decode(track.audio)
                 except Exception:  # noqa: BLE001 - a track that does not decode, whatever the decoder raised
                     raise Refusal(400, "transcribe.not_audio") from None
                 seconds = len(audio) / 16000
                 if seconds > MAX_TRACK_SECONDS:
                     raise Refusal(400, "transcribe.too_long")
-                decoded.append((source, audio, seconds))
+                decoded.append((track.source, audio, seconds, track.state, track.ask))
             del tracks
             times["decode"] = time.monotonic() - t
-            out_tracks = []
-            for source, audio, seconds in decoded:
-                segments = machine.pipeline.transcribe(audio, language, times)
-                out_tracks.append({"source": source, "seconds": round(seconds, 3), "segments": segments})
+            out_tracks, counts = [], {"states_carried": 0, "states_refused": 0, "states_out": 0}
+            # Each track's state goes to that track's diarisation alone; a part of version 2 carries none, and what
+            # the diariser hands out for it is dropped.
+            for source, audio, seconds, state, ask in decoded:
+                result = machine.pipeline.transcribe(audio, language, times, state=state)
+                out = {"source": source, "seconds": round(seconds, 3), "segments": result["segments"]}
+                if layout == 3:
+                    handed = result["state"] if ask else None
+                    if ask and handed is None:
+                        log("state_not_written")
+                    out.update({"voices": result["voices"], "stateRefused": result["stateRefused"],
+                                "state": None if handed is None else T.b64url(handed)})
+                    counts["states_carried"] += result["voices"] == "carried"
+                    counts["states_refused"] += result["stateRefused"] is not None
+                    counts["states_out"] += handed is not None
+                del result
+                out_tracks.append(out)
             del decoded
             t = time.monotonic()
             changed = machine.changed()[:CHANGED_LISTED]
             times["walk"] = time.monotonic() - t
             t = time.monotonic()
-            reply = SUITE.encrypt(json.dumps({"v": 1, "tracks": out_tracks, "changed_since_loaded": changed},
+            reply = SUITE.encrypt(json.dumps({"v": 1 if layout == 2 else 2, "tracks": out_tracks,
+                                              "changed_since_loaded": changed},
                                              ensure_ascii=False).encode(), client, info=parts.REPLY_INFO)
             times["seal"] = time.monotonic() - t
         except Refusal as r:
@@ -570,7 +620,7 @@ class OpenHandler(Quiet):
         with machine.lock:
             machine.finished.append((tid, round(total, 3), machine.clock()))
         log("transcribed", tracks=len(out_tracks), track_seconds=[t["seconds"] for t in out_tracks],
-            seconds=round(ready - body_read, 3), changed_since_loaded=len(changed))
+            seconds=round(ready - body_read, 3), changed_since_loaded=len(changed), layout=layout, **counts)
         headers = {"X-Track-Seconds": parts.track_seconds_header(out_tracks),
                    "X-Server-Seconds": f"{ready - body_read:.3f}",
                    "X-Server-Parts": ";".join(f"{k}={v:.3f}" for k, v in times.items())}
@@ -633,7 +683,7 @@ def main():
     serve(CappedServer(("0.0.0.0", OPEN_PORT), OpenHandler, machine, cap=MAX_CONNECTIONS, context=context))
     serve(CappedServer(("0.0.0.0", READY_PORT), ReadyHandler, machine))
     if tickets is not None:
-        machine.pipeline = Pipeline(os.environ["SR_PIPELINE"], os.environ.get("SR_WEIGHTS", "/weights"),
+        machine.pipeline = Pipeline.load(os.environ["SR_PIPELINE"], os.environ.get("SR_WEIGHTS", "/weights"),
                                     os.environ.get("SR_DEVICE", "cpu"))
         loaded_wall = time.time()
         machine.changed = lambda: changes.changed(loaded_wall)

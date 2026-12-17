@@ -1,4 +1,4 @@
-"""The part's layout of version 2, read by parts.parse: what it takes and each way it refuses.
+"""The part's layouts of version 2 and 3, read by parts.parse: what each takes and each way it refuses.
 
     PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 """
@@ -15,8 +15,8 @@ K = len(CLIENT)
 class TheLayout(unittest.TestCase):
     def test_one_and_two_tracks_read_back_as_built(self):
         for tracks in ([("system", b"abc")], [("microphone", b"m"), ("system", b"s" * 1000)]):
-            client, language, read = P.parse(P.build(CLIENT, "uk", tracks))
-            self.assertEqual((language, read), ("uk", tracks))
+            version, client, language, read = P.parse(P.build(CLIENT, "uk", tracks))
+            self.assertEqual((version, language, read), (2, "uk", [P.Track(s, d) for s, d in tracks]))
             self.assertIsInstance(client, P.xwing.MLKEM768X25519PublicKey)
 
     def test_every_language_of_the_model_is_taken_and_no_other(self):
@@ -31,7 +31,8 @@ class TheLayout(unittest.TestCase):
         good = P.build(CLIENT, "en", [("microphone", b"abc")])
         cases = {
             "version 1": b"\x01" + good[1:],
-            "version 3": b"\x03" + good[1:],
+            "version 3, which has a state's length after each track": b"\x03" + good[1:],
+            "version 4": b"\x04" + good[1:],
             "version 1's layout, with its 32-byte key": b"\x01" + CLIENT[-32:] + good[1 + K:],
             "too short": good[:20],
             "a key one byte short": good[:K] + good[1 + K:],
@@ -48,6 +49,29 @@ class TheLayout(unittest.TestCase):
         for name, plain in cases.items():
             with self.assertRaises(P.BadPart, msg=name):
                 P.parse(plain)
+
+    def test_version_3_reads_each_tracks_state_and_whether_it_is_asked_back(self):
+        tracks = [("microphone", b"m" * 10, b"a state", True), ("system", b"s" * 5, None, False)]
+        plain = P.build(CLIENT, "en", tracks, 3)
+        self.assertEqual(len(plain), 1 + K + 2 + 1 + (5 + 10 + 4 + 7 + 1) + (5 + 5 + 4 + 0 + 1))
+        version, _, language, read = P.parse(plain)
+        self.assertEqual((version, language), (3, "en"))
+        self.assertEqual(read, [P.Track("microphone", b"m" * 10, b"a state", True), P.Track("system", b"s" * 5, None, False)])
+
+    def test_each_malformed_part_of_version_3_is_refused(self):
+        good = P.build(CLIENT, "en", [("microphone", b"abc", b"st", True)], 3)
+        after_audio = 4 + K + 5 + 3
+        cases = {
+            "no state's length": good[:after_audio],
+            "a state's length past the end": good[:after_audio] + struct.pack(">I", 99) + good[after_audio + 4:],
+            "no byte asking for the state": good[:-1],
+            "a byte of 2 asking for the state": good[:-1] + b"\x02",
+            "bytes after the last track": good + b"\x00",
+        }
+        for name, plain in cases.items():
+            with self.assertRaises(P.BadPart, msg=name):
+                P.parse(plain)
+        P.parse(good)
 
     def test_the_lengths_and_the_info_strings(self):
         self.assertEqual((K, P.KEY, P.VERSION), (1216, 1216, 2))

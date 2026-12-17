@@ -37,14 +37,37 @@ class TheFixtures(unittest.TestCase):
             self.assertEqual(base64.b64decode(f["jobPublicKey"]), job.public)
             plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), job.private, info=f["info"].encode())
             self.assertEqual(plain, base64.b64decode(f["plaintext"]))
-            _, language, tracks = P.parse(plain)
+            version, _, language, tracks = P.parse(plain)
+            self.assertEqual(version, 2)
             self.assertEqual(plain[1:1 + P.KEY], xwing(f["clientKeyLabel"]).public)
             self.assertEqual(base64.b64decode(f["clientPublicKey"]), xwing(f["clientKeyLabel"]).public)
             self.assertEqual(language, f["language"])
-            self.assertEqual([(s, base64.b64encode(d).decode()) for s, d in tracks],
+            self.assertEqual([(t.source, base64.b64encode(t.audio).decode()) for t in tracks],
                              [(t["source"], t["bytes"]) for t in f["tracks"]])
             self.assertEqual(len(tracks), count)
             self.assertEqual(f["info"], "spokenrecord-enclave request v2")
+
+    def test_the_request_of_version_3_opens_to_its_layout_with_each_tracks_state(self):
+        f = load("request-states.json")
+        plain = S.SUITE.decrypt(base64.b64decode(f["sealed"]), xwing(f["jobKeyLabel"]).private, info=f["info"].encode())
+        self.assertEqual(plain, base64.b64decode(f["plaintext"]))
+        version, _, language, tracks = P.parse(plain)
+        self.assertEqual((version, f["version"], language), (3, 3, f["language"]))
+        self.assertEqual(plain[1:1 + P.KEY], xwing(f["clientKeyLabel"]).public)
+        self.assertEqual([(t.source, t.audio, t.state, t.ask) for t in tracks],
+                         [(t["source"], base64.b64decode(t["bytes"]), None if t["state"] is None else base64.b64decode(t["state"]),
+                           t["askBack"]) for t in f["tracks"]])
+        self.assertEqual([t.state is None for t in tracks], [False, True])
+        self.assertEqual(f["info"], "spokenrecord-enclave request v2")
+
+    def test_the_reply_of_v2_opens_with_the_macs_key_and_holds_each_tracks_three_fields(self):
+        f = load("reply-states.json")
+        plain = json.loads(S.SUITE.decrypt(base64.b64decode(f["sealed"]), xwing(f["clientKeyLabel"]).private, info=f["info"].encode()))
+        self.assertEqual(plain, f["plaintext"])
+        self.assertEqual(plain["v"], 2)
+        self.assertEqual([(t["voices"], t["stateRefused"], t["state"] is None) for t in plain["tracks"]],
+                         [("carried", None, False), ("fresh", "state.bad_version", True)])
+        T.b64url_decode(plain["tracks"][0]["state"])
 
     def test_the_reply_opens_with_the_macs_key(self):
         f = load("reply.json")

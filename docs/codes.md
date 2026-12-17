@@ -26,13 +26,26 @@ audio; an exception is named by its class alone. The log leaves the machine only
 | 411 | `transcribe.no_length` | no `Content-Length` |
 | 413 | `transcribe.too_large` | a body over 8 MiB, answered before any of it is read |
 | 400 | `transcribe.not_opened` | the body does not open with the job's key |
-| 400 | `transcribe.bad_part` | the opened part is not the layout of version 2, carries a Mac's key that is not an X-Wing public key, repeats a source, or names a language the model does not take |
+| 400 | `transcribe.bad_part` | the opened part is not the layout of version 2 or 3, carries a Mac's key that is not an X-Wing public key, repeats a source, names a language the model does not take, has a state's length that runs past its end, or asks for a state back with a byte other than 0 or 1 |
 | 400 | `transcribe.not_audio` | a track does not decode |
 | 400 | `transcribe.too_long` | a track is over 720 seconds |
 | 500 | `transcribe.failed` | the transcription itself failed; its class is logged |
 | 404 | `request.not_found` | any other method or path, and a request line or header that cannot be read, on either port |
 
-Every refusal on `/transcribe` after the job's key is found destroys that key. No refusal of `/attest` marks its
+Every refusal on `/transcribe` after the job's key is found destroys that key.
+
+## A state not used
+
+A part of version 3 carries, for each track, the diariser's state the track's previous part left (`server/diariser_state.py`).
+A state that is not used never refuses its part: the track is diarised from a fresh state, the reply's `voices` for it is
+`fresh`, its `stateRefused` is one of these codes, and the server logs `state_refused` with the code.
+
+| Code | When |
+|---|---|
+| `state.bad_length` | fewer than 10 bytes, more than 634,378, or not exactly 551,178 bytes and 2,080 for each frame its buffer states |
+| `state.bad_version` | its first byte is not the state's version, 1 |
+| `state.bad_number` | its buffer states more than 40 frames, its count of silent frames is over 2,147,483,647, a number is not finite, or a prediction is outside 0 to 1 |
+| `state.failed` | the reader took it and the diariser failed on it; the track was diarised again from a fresh state | No refusal of `/attest` marks its
 ticket: a ticket is marked as having attested only when the launcher's token is had and the job's key is kept.
 
 ## Log lines
@@ -49,6 +62,8 @@ ticket: a ticket is marked as having attested only when the launcher's token is 
 | `attested` | `attests` | a job's key is made and the token answered |
 | `attest_refused` | `code` | `/attest` refused, by its code |
 | `transcribe_refused` | `code` | `/transcribe` refused, by its code |
-| `transcribed` | `tracks`, `track_seconds`, `seconds`, `changed_since_loaded` | a part is answered |
+| `transcribed` | `tracks`, `track_seconds`, `seconds`, `changed_since_loaded`, `layout`, and of its tracks `states_carried`, `states_refused` and `states_out`, how many were diarised from the state they carried, had their state refused, and had a state put in the reply | a part is answered |
+| `state_refused` | `code`, a code of "A state not used", and `error`, an exception's class, for `state.failed` | a track's state was not used, and the track was diarised from a fresh state |
+| `state_not_written` | | a track's state was asked back and the diariser handed none out, since its state was not in the one form version 1 was measured in |
 | `request_failed` | `error`, an exception's class | a request or a connection failed outside the refusals |
 | `memory` | each figure's peak and last reading | each minute |

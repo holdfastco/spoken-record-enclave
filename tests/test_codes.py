@@ -23,6 +23,12 @@ class TheCodesPage(unittest.TestCase):
         on_page = set(re.findall(r"\| `((?:ticket|attest|transcribe|server|request)\.[a-z_]+)` \|", self.page))
         self.assertEqual(in_code, on_page)
 
+    def test_every_state_code_is_on_the_page_and_no_other(self):
+        in_code = set(re.findall(r'"(state\.[a-z_]+)"', self.source))
+        on_page = set(re.findall(r"^\| `(state\.[a-z_]+)` \|", self.page, re.M))
+        self.assertEqual(in_code, on_page)
+        self.assertEqual(len(in_code), 4)
+
     def test_every_log_line_is_on_the_page_and_no_other(self):
         in_code = set(re.findall(r'log\("([a-z_]+)"', self.source))
         on_page = set(re.findall(r"^\| `([a-z_]+)` \|", self.page, re.M)) - set(
