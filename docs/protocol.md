@@ -20,7 +20,7 @@ sealing was X25519 with ChaCha20-Poly1305 and the part's layout version 1; neith
 | Port | Open to | Serves |
 |---|---|---|
 | 8443, TLS 1.3 | the internet | `POST /attest`, `POST /transcribe`; any other request 404 `request.not_found` |
-| 8081, plain HTTP | the queue's subnet alone, by Google's firewall | `GET /ready`; any other request 404 `request.not_found` |
+| 8081, plain HTTP | the queue's subnet alone, by Google's firewall | `GET /ready`, `GET /sealed`, `POST /sealed/stored`; any other request 404 `request.not_found` |
 
 At most 16 connections at once on 8443; one beyond is closed at once. Each connection has 30 seconds, all told, for
 its handshake, its request line and its headers, however slowly they are sent, and 300 seconds to send its body.
@@ -69,9 +69,10 @@ The server makes a new X-Wing key pair for this ticket's job, and asks its launc
 3. the TLS key's hash, above.
 
 Answer 200: `{"token": "<the launcher's token>", "public_key": "<the job's raw 1,216-byte public key, base64url>",
-"layouts": [2, 3]}`, `layouts` the layouts of a part this image takes. An answer without `layouts`, release 3's, means
-`[2]`. A Mac reads it only once the token has passed its check, on the connection the token names, and seals with the
-highest layout both it and the machine take. The ticket
+"layouts": [2, 3], "answers": ["now", "later"]}`, `layouts` the layouts of a part this image takes, and `answers` the ways
+it answers a part. An answer without `layouts`, release 3's, means `[2]`, and one without `answers` means `["now"]`. A Mac
+reads it only once the token has passed its check, on the connection the token names, and seals with the highest layout
+both it and the machine take. The ticket
 is marked as having attested only then, once the token is had and the job's key is kept: a refusal of `/attest`,
 `server.not_loaded`, `attest.bad_nonce` or `attest.no_token` among them, leaves the ticket to ask again until it
 expires, and `attest.no_token` destroys the key it made. A Mac checks
@@ -81,8 +82,9 @@ unused is destroyed.
 
 ## POST /transcribe
 
-Request: the same ticket; `X-Job: <the job's id>`; `Content-Length`, at most 8 MiB; the body `enc || ciphertext`,
-sealed as [the sealing](#the-sealing) says to the job's public key with the info string `spokenrecord-enclave request v2`.
+Request: the same ticket; `X-Job: <the job's id>`; `X-Answer: later` for [a later answer](#a-later-answer), and any other
+value, or none, for an answer on this connection; `Content-Length`, at most 8 MiB; the body `enc || ciphertext`, sealed
+as [the sealing](#the-sealing) says to the job's public key with the info string `spokenrecord-enclave request v2`.
 The info strings name the sealing, not the layout: a part of either layout is sealed and answered under the same two.
 
 The plaintext, version 2 or version 3:
@@ -111,7 +113,8 @@ alone. A state the reader refuses, or one the diariser fails on, never refuses i
 fresh state, and the reply says why. Nothing of a state outlives the part's transcription on the machine.
 
 The checks run in this order: the ticket's; the job (`transcribe.no_job`); busy (`transcribe.busy`); the length
-(`transcribe.no_length`, `transcribe.too_large`, answered before any of the body is read). From the moment they pass,
+(`transcribe.no_length`, `transcribe.too_large`, answered before any of the body is read); and, for a later answer,
+whether one more can wait (`later.full`) and whether one waits under this ticket's id (`ticket.used`). From the moment they pass,
 before a byte of the body is read, the part is in hand and `/ready` says busy. A refusal after the job is found
 destroys the job's key; the body is opened once, and the key is destroyed when it is.
 
@@ -142,10 +145,42 @@ A part of version 3 is answered `"v": 2`, each track with three more fields:
 | `X-Server-Seconds` | from the body read to the reply ready |
 | `X-Server-Parts` | that time's parts by name, `open=…;decode=…;parakeet=…;nemotron=…;join=…;walk=…;seal=…` |
 
+## A later answer
+
+With `X-Answer: later` the server reads the whole body, opens it and decodes every track. Up to there each refusal is
+answered as it is without the header. Then it answers 202 `{"code": "transcribe.in_hand"}`, closes the connection, and
+transcribes. A connection that breaks before the 202 is read changes nothing for a part whose body is in.
+
+A part that asks for a track's state back is refused 400 `transcribe.later_with_state`, before a track is decoded, so an
+answer that waits holds no state.
+
+The reply's JSON is the same as without the header. Spaces follow it, up to 262,144 bytes, and it is then sealed to the
+same key under the same info string. So every answer that waits is 263,280 bytes, and what it opens to is still JSON. A
+reply over that size fails its ticket, `later.too_large`. An answer waits in memory alone until the queue says that it is
+stored, or the machine ends. At most 32 wait: one more is refused 503 `later.full` before its body is read.
+
 ## GET /ready
 
-On 8081 alone: `{"loaded": <bool>, "busy": <bool>, "finished": [{"ticket": "<tid>", "seconds": <the part's tracks'
-seconds as transcribed>}]}`, each ticket finished in the last 15 minutes, and nothing else, 200 always.
+On 8081 alone, 200 always, these six fields and nothing else:
+
+| Field | What |
+|---|---|
+| `loaded` | whether the models are loaded |
+| `busy` | whether a part is in hand |
+| `finished` | `[{"ticket": "<tid>", "seconds": <the part's tracks' seconds as transcribed>}]`, each ticket finished in the last 15 minutes |
+| `later` | `["<tid>"]`, the tickets answered 202 whose part is still worked on |
+| `held` | `["<tid>"]`, the tickets whose sealed answer waits |
+| `failed` | `[{"ticket": "<tid>", "code": "<code>"}]`, the tickets answered 202 that failed in the last 15 minutes, each with its code ([codes.md](codes.md)) |
+
+From its 202 a ticket is in exactly one of `later`, `held` and `failed`, until its answer is stored or its 15 minutes as
+failed are over. It joins `finished` at the moment it joins `held`.
+
+## GET /sealed and POST /sealed/stored
+
+On 8081 alone, each with `X-Spoken-Record-Ticket-Id: <tid>`, the id exactly as the ticket has it. `/sealed` answers 200,
+`application/octet-stream`, with that ticket's sealed answer, and goes on holding it. `/sealed/stored`, sent once the
+queue has stored the answer, removes it and answers 200 `{}`. For an id whose answer does not wait here, each answers 404
+`later.not_held`.
 
 ## The fixtures
 

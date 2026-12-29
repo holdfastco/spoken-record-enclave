@@ -152,7 +152,8 @@ class NoIdentity(Base):
         for method, path in (("POST", "/attest"), ("POST", "/transcribe"), ("GET", "/ready"), ("GET", "/")):
             status, data, _ = self.running.request(method, path, b"", {T.HEADER: ticket()})
             self.assertEqual((status, json.loads(data)), (503, {"code": "server.no_identity"}), path)
-        self.assertEqual(self.running.get_ready()[1], {"loaded": False, "busy": False, "finished": []})
+        self.assertEqual(self.running.get_ready()[1], {"loaded": False, "busy": False, "finished": [], "later": [], "held": [],
+                                                      "failed": []})
 
     def test_identity_is_read_from_the_launchers_token(self):
         self.assertEqual(S.identity(FakeLauncher()), (PROJECT, INSTANCE))
@@ -166,7 +167,7 @@ class Attest(Base):
         self.assertEqual(status, 200)
         [nonces] = self.running.launcher.asked
         self.assertEqual(nonces, ["A" * 43, job_id(body["public_key"]), self.running.third])
-        self.assertEqual(set(body), {"token", "public_key", "layouts"})
+        self.assertEqual(set(body), {"token", "public_key", "layouts", "answers"})
         self.assertEqual(body["layouts"], [2, 3])
         self.assertEqual(len(T.b64url_decode(body["public_key"])), 1216)
         X.public_key(T.b64url_decode(body["public_key"]))   # an X-Wing public key, which builds
@@ -409,10 +410,10 @@ class Ports(Base):
         status, data, _ = self.running.request("GET", "/ready")
         self.assertEqual((status, json.loads(data)), (404, {"code": "request.not_found"}))
 
-    def test_ready_holds_its_three_keys_and_nothing_else(self):
+    def test_ready_holds_its_six_keys_and_nothing_else(self):
         status, body = self.running.get_ready()
         self.assertEqual(status, 200)
-        self.assertEqual(body, {"loaded": True, "busy": False, "finished": []})
+        self.assertEqual(body, {"loaded": True, "busy": False, "finished": [], "later": [], "held": [], "failed": []})
 
     def test_the_ready_port_answers_nothing_else(self):
         for method, path in (("POST", "/attest"), ("POST", "/transcribe"), ("GET", "/")):

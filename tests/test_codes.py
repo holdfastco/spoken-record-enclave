@@ -19,8 +19,8 @@ class TheCodesPage(unittest.TestCase):
             self.page = f.read()
 
     def test_every_refusal_code_is_on_the_page_and_no_other(self):
-        in_code = set(re.findall(r'"((?:ticket|attest|transcribe|server|request)\.[a-z_]+)"', self.source))
-        on_page = set(re.findall(r"\| `((?:ticket|attest|transcribe|server|request)\.[a-z_]+)` \|", self.page))
+        in_code = set(re.findall(r'"((?:ticket|attest|transcribe|later|server|request)\.[a-z_]+)"', self.source))
+        on_page = set(re.findall(r"\| `((?:ticket|attest|transcribe|later|server|request)\.[a-z_]+)` \|", self.page))
         self.assertEqual(in_code, on_page)
 
     def test_every_state_code_is_on_the_page_and_no_other(self):
@@ -32,7 +32,7 @@ class TheCodesPage(unittest.TestCase):
     def test_every_log_line_is_on_the_page_and_no_other(self):
         in_code = set(re.findall(r'log\("([a-z_]+)"', self.source))
         on_page = set(re.findall(r"^\| `([a-z_]+)` \|", self.page, re.M)) - set(
-            re.findall(r"\| `((?:ticket|attest|transcribe|server|request)\.[a-z_]+)` \|", self.page))
+            re.findall(r"\| `((?:ticket|attest|transcribe|later|server|request)\.[a-z_]+)` \|", self.page))
         self.assertEqual(in_code, on_page)
 
 

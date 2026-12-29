@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Spoken Record's transcription server, the one program of the enclave's image, run by Google's Confidential Space
 launcher on a confidential machine. It transcribes one part of a recording at a time, each sealed by a Mac to a key
-made for that one part, and keeps nothing.
+made for that one part, and keeps nothing but the sealed answers that a phone asked to have later, in memory, until the
+queue has stored them.
 
 Two ports, each served by its own threads, so that /ready answers while a part is in hand:
 
@@ -9,7 +10,8 @@ Two ports, each served by its own threads, so that /ready answers while a part i
         request is 404. Every request carries the queue's ticket (tickets.py), checked before anything is made or read.
         At most 16 connections at once, each given 30 seconds for its handshake and headers together, however slowly
         they come, and 300 seconds for its body.
-  8081  plain HTTP, which Google's firewall opens to the queue's subnet alone: GET /ready and nothing else.
+  8081  plain HTTP, which Google's firewall opens to the queue's subnet alone: GET /ready, GET /sealed and
+        POST /sealed/stored, and nothing else.
 
 At start the server asks its launcher for a token, the one thing it ever asks of its machine, and reads from it its
 Google project and its instance id; it accepts tickets signed by the keys filed under that project alone, and naming
@@ -20,24 +22,31 @@ in the process alone. The base64url SHA-256 of that key's public point, 65 bytes
 every token the server answers with, so that a Mac that checks the token knows the connection is the enclave's.
 
   POST /attest      the ticket; body {"nonce": 43 characters of base64url}. Makes an X-Wing pair for this ticket's
-                    job and answers {"token", "public_key", "layouts"}: the launcher's token of type OIDC, audience
-                    spokenrecord-enclave, with three nonces in this order: the caller's, the base64url SHA-256 of the
-                    job's public key, and the TLS key's; and the layouts of a part this image takes, [2, 3]. A job's
-                    key whose ticket expires unused is destroyed.
+                    job and answers {"token", "public_key", "layouts", "answers"}: the launcher's token of type OIDC,
+                    audience spokenrecord-enclave, with three nonces in this order: the caller's, the base64url SHA-256
+                    of the job's public key, and the TLS key's; the layouts of a part this image takes, [2, 3]; and the
+                    ways it answers one, ["now", "later"]. A job's key whose ticket expires unused is destroyed.
   POST /transcribe  the same ticket, and X-Job, the base64url SHA-256 of the job's public key; the body, at most 8 MiB
                     with its Content-Length given, is enc || ciphertext (parts.py), opened with the job's key, which is
                     then destroyed. The part's one or two tracks are transcribed one after another, each from the
                     diariser's state its own track carried in a part of version 3, and answered sealed to the Mac's key, with, in the clear, X-Track-Seconds, X-Server-Seconds and X-Server-Parts. From the
                     moment its checks pass, before a byte of its body is read, the part is in hand: /ready says busy,
                     and a second part is refused 503 transcribe.busy and the first goes on untouched.
-  GET  /ready       on 8081: {"loaded", "busy", "finished": [{"ticket", "seconds"}]}, each ticket finished in the last
-                    15 minutes with the seconds of its tracks as transcribed, and nothing else.
+                    With X-Answer: later, the part is opened and every track decoded, then 202 transcribe.in_hand is
+                    answered and the connection closed, and only then is it transcribed. Its answer, padded to one
+                    size and sealed to the same key, waits in memory for the queue.
+  GET  /ready       on 8081: {"loaded", "busy", "finished": [{"ticket", "seconds"}], "later": [ticket], "held": [ticket],
+                    "failed": [{"ticket", "code"}]}: each ticket finished in the last 15 minutes with the seconds of
+                    its tracks as transcribed; and of the tickets to be answered later, those still worked on, those
+                    whose sealed answer waits, and those that failed in the last 15 minutes. Nothing else.
+  GET  /sealed      on 8081, with X-Spoken-Record-Ticket-Id: that ticket's sealed answer, which goes on waiting.
+  POST /sealed/stored  on 8081, with the same header: the queue has stored that answer, and it is removed.
 
 Every refusal answers {"code": "<its code>"} and nothing else; docs/codes.md lists every code and every log line.
-Nothing is kept: the audio and the words are held in memory alone; a log line is a code with times and counts, and an
-exception is logged by its class and never its text; core files are turned off at start. The server opens no
-connection but the launcher's socket. The image's own launch policy, in its labels, lets nothing set its command, its
-arguments or its environment from outside, and sends its log out only on the debug image.
+The audio and the words are held in memory alone, and only until the part's answer is sealed; a log line is a code with
+times and counts, and an exception is logged by its class and never its text; core files are turned off at start. The
+server opens no connection but the launcher's socket. The image's own launch policy, in its labels, lets nothing set its
+command, its arguments or its environment from outside, and sends its log out only on the debug image.
 """
 
 import base64
@@ -72,7 +81,7 @@ import xwing
 
 # The server's version, logged at start; a release that changes nothing else changes this line, so that two releases
 # have two digests.
-VERSION = 5
+VERSION = 6
 AUDIENCE = "spokenrecord-enclave"
 TEE_SOCKET = "/run/container_launcher/teeserver.sock"
 OPEN_PORT = 8443
@@ -92,6 +101,14 @@ HEADER_SECONDS = 30
 BODY_SECONDS = 300
 FINISHED_KEPT_SECONDS = 15 * 60
 CHANGED_LISTED = 50
+# The ways a part is answered: on its own connection, or later, by way of the queue, when its request says so.
+ANSWERS = ("now", "later")
+ANSWER_HEADER = "X-Answer"
+TICKET_ID_HEADER = "X-Spoken-Record-Ticket-Id"
+# Every answer that waits is of one size, so that its length says nothing of what was said: the reply's JSON and spaces
+# after it, in bytes. A part of 600 seconds, two tracks of fast speech, makes about 135,000. At most HELD_MOST wait at once.
+LATER_BYTES = 262_144
+HELD_MOST = 32
 ATTEST_BODY_LIMIT = 1024
 SUITE = xwing.SUITE
 NONCE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -341,6 +358,10 @@ class Machine:
         self.in_hand = False
         self.pending = {}                 # tid -> (job id, the job's private key, the ticket's exp)
         self.finished = []                # (tid, seconds, when)
+        # The tickets to be answered later. From the moment it is taken a ticket is in exactly one of the three.
+        self.later = []                   # tids still worked on
+        self.held = {}                    # tid -> its sealed answer, until the queue has stored it
+        self.failed = []                  # (tid, its code, when)
         self.attests = 0
         self.lock = threading.Lock()
 
@@ -351,12 +372,50 @@ class Machine:
             for tid in [t for t, (_, _, exp) in self.pending.items() if exp + T.GRACE_SECONDS < now]:
                 del self.pending[tid]
             self.finished = [f for f in self.finished if f[2] + FINISHED_KEPT_SECONDS >= now]
+            self.failed = [f for f in self.failed if f[2] + FINISHED_KEPT_SECONDS >= now]
 
     def ready(self):
         self.sweep()
         with self.lock:
             return {"loaded": self.loaded, "busy": self.in_hand,
-                    "finished": [{"ticket": tid, "seconds": seconds} for tid, seconds, _ in self.finished]}
+                    "finished": [{"ticket": tid, "seconds": seconds} for tid, seconds, _ in self.finished],
+                    "later": list(self.later), "held": list(self.held),
+                    "failed": [{"ticket": tid, "code": code} for tid, code, _ in self.failed]}
+
+    def finish(self, tid, seconds, sealed=None):
+        """A part is transcribed; with its sealed answer, one to be answered later, which now waits for the queue."""
+        now = self.clock()
+        with self.lock:
+            if sealed is not None:
+                self.later.remove(tid)
+                self.held[tid] = sealed
+            self.finished.append((tid, seconds, now))
+
+    def part_over(self, tid, code):
+        """No part is in hand. A ticket still to be answered later has failed, whatever ended its work, by this code, and
+        it moves under the same lock, so that a machine that is free lists every ticket it took."""
+        now = self.clock()
+        with self.lock:
+            self.in_hand = False
+            failed = tid in self.later
+            if failed:
+                self.later.remove(tid)
+                self.failed.append((tid, code, now))
+        if failed:
+            log("later_failed", code=code)
+
+    def sealed(self, tid):
+        with self.lock:
+            return self.held.get(tid)
+
+    def stored(self, tid):
+        """Removes a waiting answer at the queue's word; False if none waits for this ticket."""
+        with self.lock:
+            found = self.held.pop(tid, None) is not None
+            held = len(self.held)
+        if found:
+            log("later_stored", held=held)
+        return found
 
     def keys_waiting(self):
         with self.lock:
@@ -556,7 +615,7 @@ class OpenHandler(Quiet):
             return self.refuse(409, "ticket.used")
         log("attested", attests=attests)
         return self.send(200, json.dumps({"token": token, "public_key": T.b64url(public),
-                                          "layouts": list(parts.VERSIONS)}).encode())
+                                          "layouts": list(parts.VERSIONS), "answers": list(ANSWERS)}).encode())
 
     def transcribe(self):
         machine = self.server.machine
@@ -566,6 +625,7 @@ class OpenHandler(Quiet):
             log("transcribe_refused", code=r.code)
             return self.refuse(r.status, r.code)
         tid = payload["tid"]
+        later = self.headers.get(ANSWER_HEADER) == "later"
         private = None
         try:
             with machine.lock:
@@ -582,6 +642,10 @@ class OpenHandler(Quiet):
                     raise Refusal(411, "transcribe.no_length")
                 if int(length) > MAX_BODY:
                     raise Refusal(413, "transcribe.too_large")
+                if later and len(machine.held) >= HELD_MOST:
+                    raise Refusal(503, "later.full")
+                if later and tid in machine.held:       # an answer that waits is never written over
+                    raise Refusal(409, "ticket.used")
                 if not machine.tickets.mark(payload, "transcribe"):
                     raise Refusal(409, "ticket.used")
                 machine.in_hand = True
@@ -589,14 +653,30 @@ class OpenHandler(Quiet):
             del private   # a refusal after the job is found destroys the job's key
             log("transcribe_refused", code=r.code)
             return self.refuse(r.status, r.code)
+        failure = None
         try:
-            return self.transcribe_in_hand(machine, tid, private, int(length))
+            failure = self.transcribe_in_hand(machine, tid, private, int(length), later)
         finally:
-            with machine.lock:
-                machine.in_hand = False
+            machine.part_over(tid, failure or "transcribe.failed")
 
-    def transcribe_in_hand(self, machine, tid, private, length):
-        times = {}
+    def in_hand_later(self, machine, tid):
+        """Tells the phone that the machine has its part, and ends the connection as every answer's is ended. A phone that
+        has gone changes nothing: the ticket is listed, and the part is transcribed."""
+        with machine.lock:
+            machine.later.append(tid)
+            held = len(machine.held)
+        log("later_taken", held=held)
+        try:
+            self.send(202, json.dumps({"code": "transcribe.in_hand"}).encode())
+        except OSError as e:
+            log("request_failed", error=type(e).__name__)
+        self.rfile.close()                              # it holds the connection open for as long as it is open itself
+        self.server.shutdown_request(self.request)
+
+    def transcribe_in_hand(self, machine, tid, private, length, later):
+        """Answers the part. One to be answered later has its 202 once its tracks are decoded, and from then on nothing is
+        written to the connection. Returns the code of a later answer's failure where it has one of its own, or None."""
+        times, taken = {}, False
         try:
             sealed = self.read_body(length)
         except (OSError, TimeoutError) as e:
@@ -617,6 +697,8 @@ class OpenHandler(Quiet):
             except parts.BadPart:
                 raise Refusal(400, "transcribe.bad_part") from None
             del plain
+            if later and any(track.ask for track in tracks):        # an answer that waits holds words alone
+                raise Refusal(400, "transcribe.later_with_state")
             times["open"] = time.monotonic() - t
             t = time.monotonic()
             decoded = []
@@ -633,6 +715,9 @@ class OpenHandler(Quiet):
                 decoded.append((track.source, audio, seconds, track.state, track.ask))
             del tracks
             times["decode"] = time.monotonic() - t
+            if later:
+                taken = True
+                self.in_hand_later(machine, tid)
             out_tracks, counts = [], {"states_carried": 0, "states_refused": 0, "states_out": 0}
             # Each track's state goes to that track's diarisation alone; a part of version 2 carries none, and what
             # the diariser hands out for it is dropped.
@@ -655,22 +740,28 @@ class OpenHandler(Quiet):
             changed = machine.changed()[:CHANGED_LISTED]
             times["walk"] = time.monotonic() - t
             t = time.monotonic()
-            reply = SUITE.encrypt(json.dumps({"v": 1 if layout == 2 else 2, "tracks": out_tracks,
-                                              "changed_since_loaded": changed},
-                                             ensure_ascii=False).encode(), client, info=parts.REPLY_INFO)
+            plain = json.dumps({"v": 1 if layout == 2 else 2, "tracks": out_tracks, "changed_since_loaded": changed},
+                               ensure_ascii=False).encode()
+            if later:
+                if len(plain) > LATER_BYTES:
+                    return "later.too_large"
+                plain = plain.ljust(LATER_BYTES)
+            reply = SUITE.encrypt(plain, client, info=parts.REPLY_INFO)
+            del plain
             times["seal"] = time.monotonic() - t
         except Refusal as r:
             log("transcribe_refused", code=r.code)
             return self.refuse(r.status, r.code)
         except Exception as e:  # noqa: BLE001 - its class, never its text, which could hold content
             log("request_failed", error=type(e).__name__)
-            return self.refuse(500, "transcribe.failed")
+            return None if taken else self.refuse(500, "transcribe.failed")
         ready = time.monotonic()
         total = sum(t["seconds"] for t in out_tracks)
-        with machine.lock:
-            machine.finished.append((tid, round(total, 3), machine.clock()))
+        machine.finish(tid, round(total, 3), reply if later else None)
         log("transcribed", tracks=len(out_tracks), track_seconds=[t["seconds"] for t in out_tracks],
             seconds=round(ready - body_read, 3), changed_since_loaded=len(changed), layout=layout, **counts)
+        if later:
+            return None
         headers = {"X-Track-Seconds": parts.track_seconds_header(out_tracks),
                    "X-Server-Seconds": f"{ready - body_read:.3f}",
                    "X-Server-Parts": ";".join(f"{k}={v:.3f}" for k, v in times.items())}
@@ -682,8 +773,17 @@ class ReadyHandler(Quiet):
     """Port 8081, the queue's."""
 
     def route(self):
+        machine = self.server.machine
         if self.command == "GET" and self.path == "/ready":
-            return self.send(200, json.dumps(self.server.machine.ready()).encode())
+            return self.send(200, json.dumps(machine.ready()).encode())
+        tid = self.headers.get(TICKET_ID_HEADER, "")
+        if self.command == "GET" and self.path == "/sealed":
+            sealed = machine.sealed(tid)
+            if sealed is None:
+                return self.refuse(404, "later.not_held")
+            return self.send(200, sealed, "application/octet-stream")
+        if self.command == "POST" and self.path == "/sealed/stored":
+            return self.send(200, b"{}") if machine.stored(tid) else self.refuse(404, "later.not_held")
         return self.refuse(404, "request.not_found")
 
     do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = route
