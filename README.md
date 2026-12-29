@@ -38,8 +38,8 @@ Verification relies on Google's attestation service and signing key, Google's Co
 the certificate authorities that serve Google's keys, and the key that signs Spoken Record's list of accepted images,
 whose holder decides which digests are accepted.
 Google's firewall limits the machine's private port to Spoken Record's queue. That port carries ticket identifiers,
-seconds, codes, and the encrypted transcripts that were asked for later. The queue can also have a waiting transcript
-removed there, once it has stored it.
+seconds, codes, and the encrypted transcripts that were asked for later. The queue can also tell the machine to
+drop a waiting transcript.
 
 [docs/protocol.md](docs/protocol.md) defines the interface. [docs/codes.md](docs/codes.md) lists every error and log code.
 

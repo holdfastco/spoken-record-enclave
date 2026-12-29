@@ -466,6 +466,20 @@ class TheQueuesPort(Base):
         hold.set()
         self.sealed(tid)
 
+    def test_no_id_and_another_id_reach_neither_of_two_answers_that_wait(self):
+        tids = []
+        for _ in range(2):
+            tids.append(self.taken())
+            self.sealed(tids[-1])
+            self.until(lambda: not self.ready()["busy"], "the machine stayed busy")
+        waiting = dict(self.machine.held)
+        for asked in (None, "", "another", ",".join(tids), tids[0][:-1], tids[1].upper()):
+            for method, path in (("GET", "/sealed"), ("POST", "/sealed/stored")):
+                status, data, _ = self.private(method, path, asked)
+                self.assertEqual((status, data), (404, b'{"code": "later.not_held"}'), (path, asked))
+                self.assertEqual(self.machine.held, waiting, (path, asked))
+        self.assertEqual(self.ready()["held"], tids)
+
     def test_other_methods_and_the_open_port_do_not_serve_them(self):
         tid = self.taken()
         self.sealed(tid)
