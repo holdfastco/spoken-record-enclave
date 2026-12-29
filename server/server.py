@@ -41,9 +41,10 @@ arguments or its environment from outside, and sends its log out only on the deb
 """
 
 import base64
+import contextlib
+import faulthandler
 import hashlib
 import http.client
-import io
 import json
 import os
 import re
@@ -63,6 +64,7 @@ from cryptography.x509.oid import NameOID
 
 import changes
 import diariser_state as DS
+import m4a
 import memory
 import parts
 import tickets as T
@@ -70,13 +72,19 @@ import xwing
 
 # The server's version, logged at start; a release that changes nothing else changes this line, so that two releases
 # have two digests.
-VERSION = 4
+VERSION = 5
 AUDIENCE = "spokenrecord-enclave"
 TEE_SOCKET = "/run/container_launcher/teeserver.sock"
 OPEN_PORT = 8443
 READY_PORT = 8081
 MAX_BODY = 8 * 2**20                 # two tracks of 600 seconds at 32 kbit/s, 4.8 MB, and two full states, 6.1 MB sealed
-MAX_TRACK_SECONDS = 720
+MAX_TRACK_SECONDS = m4a.LONGEST_SECONDS
+# A track of 720 seconds takes the decoder about a second of its thread's processor time, and longer by the clock while
+# other connections are answered. One that has had DECODE_SECONDS of processor time is refused between two of its frames.
+# The process ends, and the machine with it, when DECODE_ENDS_SECONDS pass by the clock and no frame is done, so that a
+# machine is never held by one track.
+DECODE_SECONDS = 30
+DECODE_ENDS_SECONDS = 60
 MAX_CONNECTIONS = 16
 HEADER_SECONDS = 30
 # A part's two tracks of 600 seconds, about 4.8 MB, arrive in 300 seconds at about 130 kbit/s upward. A slow body holds
@@ -261,20 +269,58 @@ class Pipeline:
                 "state": diarised.get("state")}
 
 
+@contextlib.contextmanager
+def ends_without_progress(seconds):
+    """The process ends if this many seconds pass inside with no call of what is yielded, or since the last one. The timer
+    is faulthandler's own, one for the process, which needs neither Python's lock nor this thread; what it writes goes
+    nowhere. It is cancelled on every way out."""
+    nowhere = os.open(os.devnull, os.O_WRONLY)
+    set_at = [0.0]
+
+    def going_on():
+        # Setting it starts a thread, so it is set again at most once in a sixth of its time.
+        now = time.monotonic()
+        if now - set_at[0] >= seconds / 6:
+            faulthandler.dump_traceback_later(seconds, exit=True, file=nowhere)
+            set_at[0] = now
+
+    try:
+        faulthandler.dump_traceback_later(seconds, exit=True, file=nowhere)
+        set_at[0] = time.monotonic()
+        yield going_on
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        os.close(nowhere)
+
+
 def decode_m4a(data):
-    """A track's audio as 16 kHz mono floats, in memory."""
+    """A track's audio as 16 kHz mono floats, in memory, or an exception: m4a.TooLong for a track of more than 720
+    seconds, any other for one that is not the app's kind of file. m4a.py reads the frames; the AAC decoder, one for the
+    track and set by m4a.CONFIGURATION, is given them one at a time, each copied into a packet of the library's own."""
     import av
     import numpy as np
-    container = av.open(io.BytesIO(data))
-    try:
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    with ends_without_progress(DECODE_ENDS_SECONDS) as going_on:
+        started = time.thread_time()
+        frames, start, end = m4a.read(data)
+        decoder = av.CodecContext.create("aac", "r")
+        decoder.extradata = m4a.CONFIGURATION
         chunks = []
-        for frame in container.decode(container.streams.audio[0]):
-            chunks += [o.to_ndarray().reshape(-1) for o in resampler.resample(frame)]
-        chunks += [o.to_ndarray().reshape(-1) for o in resampler.resample(None)]
-    finally:
-        container.close()
-    return np.concatenate(chunks).astype(np.float32)
+        for given in [*frames, None]:
+            if time.thread_time() - started > DECODE_SECONDS:
+                raise TimeoutError("the track took too long to decode")
+            going_on()
+            packet = None
+            if given is not None:
+                packet = av.Packet(len(given))    # made by its size, so that the library adds the room its reader needs
+                packet.update(given)
+            for frame in decoder.decode(packet):
+                if (frame.samples, frame.sample_rate, frame.layout.nb_channels) != (m4a.FRAME, m4a.RATE, 1):
+                    raise ValueError("a frame of another shape")
+                chunks.append(frame.to_ndarray().reshape(-1))
+        audio = np.concatenate(chunks).astype(np.float32)
+        if start + end >= len(audio):
+            raise ValueError("no sample is left")
+        return audio[start:len(audio) - end]
 
 
 # ---- the machine's state -----------------------------------------------------------------------------------------
@@ -577,6 +623,8 @@ class OpenHandler(Quiet):
             for track in tracks:
                 try:
                     audio = machine.decode(track.audio)
+                except m4a.TooLong:
+                    raise Refusal(400, "transcribe.too_long") from None
                 except Exception:  # noqa: BLE001 - a track that does not decode, whatever the decoder raised
                     raise Refusal(400, "transcribe.not_audio") from None
                 seconds = len(audio) / 16000

@@ -95,7 +95,7 @@ The plaintext, version 2 or version 3:
 | 1 | the count of tracks, 1 or 2 |
 | per track: 1 | its source: 0 the microphone, 1 the system's audio; each at most once |
 | per track: 4 | its length, big-endian |
-| per track: n | its `.m4a`, at most 720 seconds |
+| per track: n | its `.m4a`, of the one kind the app writes: AAC-LC, 16 kHz, one channel, at most 720 seconds |
 | per track, version 3 alone: 4 | its state's length, big-endian, 0 for none |
 | per track, version 3 alone: m | its state: the diariser's state the track's previous part left, as the reply gave it |
 | per track, version 3 alone: 1 | 1 if the Mac wants this track's state at the part's end sent back, 0 if not; any other value is `transcribe.bad_part` |

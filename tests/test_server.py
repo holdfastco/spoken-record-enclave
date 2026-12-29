@@ -336,6 +336,13 @@ class Transcribe(Base):
         tkt, public = self.attested()
         self.assert_refused(self.send(tkt, public, [("microphone", b"m4a:720.5")]), 400, "transcribe.too_long")
 
+    def test_a_track_the_reader_finds_too_long_to_decode(self):
+        def longer(data):
+            raise S.m4a.TooLong
+        self.running.machine.decode = longer
+        tkt, public = self.attested()
+        self.assert_refused(self.send(tkt, public, [("microphone", b"m4a:1")]), 400, "transcribe.too_long")
+
     def test_a_transcription_that_fails_is_failed_its_key_gone_busy_cleared_and_nothing_finished(self):
         class Failing:
             def transcribe(self, audio, language, times, state=None):

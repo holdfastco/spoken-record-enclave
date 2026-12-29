@@ -8,8 +8,8 @@
 # commit's tag, from staging's registry to production's, acting as production's enclave-pusher the same way, an account
 # of production's own that a token of this repository's main branch alone may act as; the copy keeps the digest, and the
 # job fails unless production's registry answers it. A run for any other branch, or for a pull request, builds all three
-# as archives, compares, and pushes nothing. The unit tests run first, on Linux, with the encryption library at the
-# image's own version.
+# as archives, compares, and pushes nothing. The unit tests run first, on Linux, with the encryption library, the
+# audio decoder and numpy at the image's own versions.
 name: build
 on:
   push:
@@ -29,10 +29,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: The encryption library at the image's own version, by its hashes in the lock
+      - name: The encryption library, the audio decoder and numpy at the image's own versions, by their hashes in the lock
         run: |
           set -euo pipefail
-          awk '/^(cryptography|cffi|pycparser)==/ {p = 1; print; next} p && /^ +--hash/ {print; next} {p = 0}' requirements.lock > test.lock
+          awk '/^(cryptography|cffi|pycparser|av|numpy)==/ {p = 1; print; next} p && /^ +--hash/ {print; next} {p = 0}' requirements.lock > test.lock
           python -m pip install --no-deps --require-hashes -r test.lock
       - name: The unit tests
         run: PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
